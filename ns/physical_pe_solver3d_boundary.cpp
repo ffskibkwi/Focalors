@@ -5,6 +5,25 @@
 
 void PhysicalPESolver3D::phys_boundary_update()
 {
+    static constexpr LocationType u_loc_order[6] = {LocationType::XNegative,
+                                                    LocationType::XPositive,
+                                                    LocationType::YNegative,
+                                                    LocationType::YPositive,
+                                                    LocationType::ZNegative,
+                                                    LocationType::ZPositive};
+    static constexpr LocationType v_loc_order[6] = {LocationType::YNegative,
+                                                    LocationType::YPositive,
+                                                    LocationType::XNegative,
+                                                    LocationType::XPositive,
+                                                    LocationType::ZNegative,
+                                                    LocationType::ZPositive};
+    static constexpr LocationType w_loc_order[6] = {LocationType::ZNegative,
+                                                    LocationType::ZPositive,
+                                                    LocationType::XNegative,
+                                                    LocationType::XPositive,
+                                                    LocationType::YNegative,
+                                                    LocationType::YPositive};
+
     for (auto* domain : u_var->geometry->domains)
     {
         field3& u = *u_var->field_map[domain];
@@ -21,9 +40,13 @@ void PhysicalPESolver3D::phys_boundary_update()
             auto& bound_val_map     = u_var->boundary_value_map[domain];
             auto& buffer_map        = u_var->buffer_map[domain];
 
-            for (auto& [loc, type] : bound_type_map)
+            for (LocationType loc : u_loc_order)
             {
-                field2* bound_val = has_bound_val_map[loc] ? bound_val_map[loc] : nullptr;
+                auto type_it = bound_type_map.find(loc);
+                if (type_it == bound_type_map.end())
+                    continue;
+                PDEBoundaryType type      = type_it->second;
+                field2*         bound_val = has_bound_val_map[loc] ? bound_val_map[loc] : nullptr;
 
                 if (loc == LocationType::XNegative)
                 {
@@ -183,9 +206,13 @@ void PhysicalPESolver3D::phys_boundary_update()
             auto& bound_val_map     = v_var->boundary_value_map[domain];
             auto& buffer_map        = v_var->buffer_map[domain];
 
-            for (auto& [loc, type] : bound_type_map)
+            for (LocationType loc : v_loc_order)
             {
-                field2* bound_val = has_bound_val_map[loc] ? bound_val_map[loc] : nullptr;
+                auto type_it = bound_type_map.find(loc);
+                if (type_it == bound_type_map.end())
+                    continue;
+                PDEBoundaryType type      = type_it->second;
+                field2*         bound_val = has_bound_val_map[loc] ? bound_val_map[loc] : nullptr;
 
                 if (loc == LocationType::XNegative)
                 {
@@ -345,9 +372,13 @@ void PhysicalPESolver3D::phys_boundary_update()
             auto& bound_val_map     = w_var->boundary_value_map[domain];
             auto& buffer_map        = w_var->buffer_map[domain];
 
-            for (auto& [loc, type] : bound_type_map)
+            for (LocationType loc : w_loc_order)
             {
-                field2* bound_val = has_bound_val_map[loc] ? bound_val_map[loc] : nullptr;
+                auto type_it = bound_type_map.find(loc);
+                if (type_it == bound_type_map.end())
+                    continue;
+                PDEBoundaryType type      = type_it->second;
+                field2*         bound_val = has_bound_val_map[loc] ? bound_val_map[loc] : nullptr;
 
                 if (loc == LocationType::XNegative)
                 {
@@ -505,6 +536,7 @@ void PhysicalPESolver3D::phys_boundary_update()
 
 void PhysicalPESolver3D::nondiag_shared_boundary_update()
 {
+    // Pass 1: copy all shared face buffers across every domain first.
     for (auto* domain : u_var->geometry->domains)
     {
         for (auto& [loc, type] : u_var->boundary_type_map[domain])
@@ -523,7 +555,6 @@ void PhysicalPESolver3D::nondiag_shared_boundary_update()
             const int        adj_nx     = adj_u.get_nx();
             const int        adj_ny     = adj_u.get_ny();
             const int        adj_nz     = adj_u.get_nz();
-            auto&            adj_bound_type_map = u_var->boundary_type_map[adj_domain];
 
             switch (loc)
             {
@@ -531,17 +562,61 @@ void PhysicalPESolver3D::nondiag_shared_boundary_update()
                     copy_x_to_buffer(u_buffer, adj_u, adj_nx - 1);
                     copy_x_to_buffer(v_buffer, adj_v, adj_nx - 1);
                     copy_x_to_buffer(w_buffer, adj_w, adj_nx - 1);
+                    break;
+                case LocationType::XPositive:
+                    copy_x_to_buffer(u_buffer, adj_u, 0);
+                    copy_x_to_buffer(v_buffer, adj_v, 0);
+                    copy_x_to_buffer(w_buffer, adj_w, 0);
+                    break;
+                case LocationType::YNegative:
+                    copy_y_to_buffer(u_buffer, adj_u, adj_ny - 1);
+                    copy_y_to_buffer(v_buffer, adj_v, adj_ny - 1);
+                    copy_y_to_buffer(w_buffer, adj_w, adj_ny - 1);
+                    break;
+                case LocationType::YPositive:
+                    copy_y_to_buffer(u_buffer, adj_u, 0);
+                    copy_y_to_buffer(v_buffer, adj_v, 0);
+                    copy_y_to_buffer(w_buffer, adj_w, 0);
+                    break;
+                case LocationType::ZNegative:
+                    copy_z_to_buffer(u_buffer, adj_u, adj_nz - 1);
+                    copy_z_to_buffer(v_buffer, adj_v, adj_nz - 1);
+                    copy_z_to_buffer(w_buffer, adj_w, adj_nz - 1);
+                    break;
+                case LocationType::ZPositive:
+                    copy_z_to_buffer(u_buffer, adj_u, 0);
+                    copy_z_to_buffer(v_buffer, adj_v, 0);
+                    copy_z_to_buffer(w_buffer, adj_w, 0);
+                    break;
+                default:
+                    throw std::runtime_error("PhysicalPESolver3D: invalid location type");
+            }
+        }
+    }
 
+    // Pass 2: populate shared corner-edge lines now that every neighbor's face buffers are fresh.
+    for (auto* domain : u_var->geometry->domains)
+    {
+        for (auto& [loc, type] : u_var->boundary_type_map[domain])
+        {
+            if (type != PDEBoundaryType::Adjacented)
+                continue;
+
+            Domain3DUniform* adj_domain         = u_var->geometry->adjacency[domain][loc];
+            const int        adj_nx             = adj_domain->get_nx();
+            const int        adj_ny             = adj_domain->get_ny();
+            const int        adj_nz             = adj_domain->get_nz();
+            auto&            adj_bound_type_map = u_var->boundary_type_map[adj_domain];
+
+            switch (loc)
+            {
+                case LocationType::XNegative:
                     copy_x_to_buffer(v_var->corner_z_map[domain], *v_var->buffer_map[adj_domain][LocationType::YPositive],
                                      adj_nx - 1);
                     copy_x_to_buffer(w_var->corner_y_map[domain], *w_var->buffer_map[adj_domain][LocationType::ZPositive],
                                      adj_nx - 1);
                     break;
                 case LocationType::XPositive:
-                    copy_x_to_buffer(u_buffer, adj_u, 0);
-                    copy_x_to_buffer(v_buffer, adj_v, 0);
-                    copy_x_to_buffer(w_buffer, adj_w, 0);
-
                     if (adj_bound_type_map[LocationType::YPositive] != PDEBoundaryType::Adjacented &&
                         adj_bound_type_map[LocationType::YPositive] != PDEBoundaryType::Null)
                     {
@@ -561,20 +636,12 @@ void PhysicalPESolver3D::nondiag_shared_boundary_update()
                     }
                     break;
                 case LocationType::YNegative:
-                    copy_y_to_buffer(u_buffer, adj_u, adj_ny - 1);
-                    copy_y_to_buffer(v_buffer, adj_v, adj_ny - 1);
-                    copy_y_to_buffer(w_buffer, adj_w, adj_ny - 1);
-
                     copy_x_to_buffer(u_var->corner_z_map[domain], *u_var->buffer_map[adj_domain][LocationType::XPositive],
                                      adj_ny - 1);
                     copy_y_to_buffer(w_var->corner_x_map[domain], *w_var->buffer_map[adj_domain][LocationType::ZPositive],
                                      adj_ny - 1);
                     break;
                 case LocationType::YPositive:
-                    copy_y_to_buffer(u_buffer, adj_u, 0);
-                    copy_y_to_buffer(v_buffer, adj_v, 0);
-                    copy_y_to_buffer(w_buffer, adj_w, 0);
-
                     if (adj_bound_type_map[LocationType::XPositive] != PDEBoundaryType::Adjacented &&
                         adj_bound_type_map[LocationType::XPositive] != PDEBoundaryType::Null)
                     {
@@ -594,20 +661,12 @@ void PhysicalPESolver3D::nondiag_shared_boundary_update()
                     }
                     break;
                 case LocationType::ZNegative:
-                    copy_z_to_buffer(u_buffer, adj_u, adj_nz - 1);
-                    copy_z_to_buffer(v_buffer, adj_v, adj_nz - 1);
-                    copy_z_to_buffer(w_buffer, adj_w, adj_nz - 1);
-
                     copy_y_to_buffer(u_var->corner_y_map[domain], *u_var->buffer_map[adj_domain][LocationType::XPositive],
                                      adj_nz - 1);
                     copy_y_to_buffer(v_var->corner_x_map[domain], *v_var->buffer_map[adj_domain][LocationType::YPositive],
                                      adj_nz - 1);
                     break;
                 case LocationType::ZPositive:
-                    copy_z_to_buffer(u_buffer, adj_u, 0);
-                    copy_z_to_buffer(v_buffer, adj_v, 0);
-                    copy_z_to_buffer(w_buffer, adj_w, 0);
-
                     if (adj_bound_type_map[LocationType::XPositive] != PDEBoundaryType::Adjacented &&
                         adj_bound_type_map[LocationType::XPositive] != PDEBoundaryType::Null)
                     {
@@ -656,7 +715,7 @@ void PhysicalPESolver3D::diag_shared_boundary_update()
 
                     copy_z_to_buffer(u_var->corner_z_map[domain], diag_u, 0, diag_domain->get_ny() - 1);
                 }
-                else
+                else if (u_var->boundary_type_map[domain][LocationType::YNegative] != PDEBoundaryType::Adjacented)
                 {
                     field2& adj_u_yneg_buffer = *u_var->buffer_map[adj_domain][LocationType::YNegative];
                     copy_x_to_buffer(u_var->corner_z_map[domain], adj_u_yneg_buffer, 0);
@@ -681,7 +740,7 @@ void PhysicalPESolver3D::diag_shared_boundary_update()
 
                     copy_z_to_buffer(v_var->corner_z_map[domain], diag_v, diag_domain->get_nx() - 1, 0);
                 }
-                else
+                else if (v_var->boundary_type_map[domain][LocationType::XNegative] != PDEBoundaryType::Adjacented)
                 {
                     field2& adj_v_xneg_buffer = *v_var->buffer_map[adj_domain][LocationType::XNegative];
                     copy_x_to_buffer(v_var->corner_z_map[domain], adj_v_xneg_buffer, 0);
@@ -709,7 +768,7 @@ void PhysicalPESolver3D::diag_shared_boundary_update()
 
                     copy_y_to_buffer(u_var->corner_y_map[domain], diag_u, 0, diag_domain->get_nz() - 1);
                 }
-                else
+                else if (u_var->boundary_type_map[domain][LocationType::ZNegative] != PDEBoundaryType::Adjacented)
                 {
                     field2& adj_u_zneg_buffer = *u_var->buffer_map[adj_domain][LocationType::ZNegative];
                     copy_x_to_buffer(u_var->corner_y_map[domain], adj_u_zneg_buffer, 0);
@@ -734,7 +793,7 @@ void PhysicalPESolver3D::diag_shared_boundary_update()
 
                     copy_y_to_buffer(w_var->corner_y_map[domain], diag_w, diag_domain->get_nx() - 1, 0);
                 }
-                else
+                else if (w_var->boundary_type_map[domain][LocationType::XNegative] != PDEBoundaryType::Adjacented)
                 {
                     field2& adj_w_xneg_buffer = *w_var->buffer_map[adj_domain][LocationType::XNegative];
                     copy_y_to_buffer(w_var->corner_y_map[domain], adj_w_xneg_buffer, 0);
@@ -762,7 +821,7 @@ void PhysicalPESolver3D::diag_shared_boundary_update()
 
                     copy_x_to_buffer(v_var->corner_x_map[domain], diag_v, 0, diag_domain->get_nz() - 1);
                 }
-                else
+                else if (v_var->boundary_type_map[domain][LocationType::ZNegative] != PDEBoundaryType::Adjacented)
                 {
                     field2& adj_v_zneg_buffer = *v_var->buffer_map[adj_domain][LocationType::ZNegative];
                     copy_y_to_buffer(v_var->corner_x_map[domain], adj_v_zneg_buffer, 0);
@@ -785,9 +844,9 @@ void PhysicalPESolver3D::diag_shared_boundary_update()
                     Domain3DUniform* diag_domain = u_var->geometry->adjacency[adj_domain][LocationType::YNegative];
                     field3&          diag_w      = *w_var->field_map[diag_domain];
 
-                    copy_x_to_buffer(w_var->corner_x_map[domain], diag_w, 0, diag_domain->get_nz() - 1);
+                    copy_x_to_buffer(w_var->corner_x_map[domain], diag_w, diag_domain->get_ny() - 1, 0);
                 }
-                else
+                else if (w_var->boundary_type_map[domain][LocationType::YNegative] != PDEBoundaryType::Adjacented)
                 {
                     field2& adj_w_yneg_buffer = *w_var->buffer_map[adj_domain][LocationType::YNegative];
                     copy_y_to_buffer(w_var->corner_x_map[domain], adj_w_yneg_buffer, 0);
