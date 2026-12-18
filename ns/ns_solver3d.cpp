@@ -106,6 +106,14 @@ void ConcatNSSolver3D::solve()
 
         // p grad
         add_pressure_gradient();
+
+        // Refresh physical and non-diagonal shared velocity buffers before the next
+        // correction iteration so velocity_div_outer() reads updated velocities.
+        if (it + 1 < corr_it)
+        {
+            phys_boundary_update();
+            nondiag_shared_boundary_update();
+        }
     }
 
     // update boundary at last to ensure other solver get xpos value at boundary
