@@ -2,6 +2,8 @@
 
 #include "boundary_2d_utils.h"
 
+#include <array>
+
 void ConcatNSSolver2D::phys_boundary_update()
 {
     for (auto& domain : domains)
@@ -18,9 +20,19 @@ void ConcatNSSolver2D::phys_boundary_update()
             auto& bound_val_map     = u_var->boundary_value_map[domain];
             auto& buffer_map        = u_buffer_map[domain];
 
-            for (auto& [loc, type] : bound_type_map)
+            // Update XNegative first because it writes directly into u(0, j),
+            // which YNegative/YPositive boundary buffer reconstructions read.
+            const std::array<LocationType, 4> u_loc_order = {LocationType::XNegative,
+                                                             LocationType::XPositive,
+                                                             LocationType::YNegative,
+                                                             LocationType::YPositive};
+            for (LocationType loc : u_loc_order)
             {
-                auto bound_val = has_bound_val_map[loc] ? bound_val_map[loc] : nullptr;
+                const auto type_it = bound_type_map.find(loc);
+                if (type_it == bound_type_map.end())
+                    continue;
+                const PDEBoundaryType type      = type_it->second;
+                auto                  bound_val = has_bound_val_map[loc] ? bound_val_map[loc] : nullptr;
 
                 if (loc == LocationType::XNegative)
                 {
@@ -67,9 +79,19 @@ void ConcatNSSolver2D::phys_boundary_update()
             auto& bound_val_map     = v_var->boundary_value_map[domain];
             auto& buffer_map        = v_buffer_map[domain];
 
-            for (auto& [loc, type] : bound_type_map)
+            // Update YNegative first because it writes directly into v(i, 0),
+            // which XNegative/XPositive boundary buffer reconstructions read.
+            const std::array<LocationType, 4> v_loc_order = {LocationType::YNegative,
+                                                             LocationType::YPositive,
+                                                             LocationType::XNegative,
+                                                             LocationType::XPositive};
+            for (LocationType loc : v_loc_order)
             {
-                auto bound_val = has_bound_val_map[loc] ? bound_val_map[loc] : nullptr;
+                const auto type_it = bound_type_map.find(loc);
+                if (type_it == bound_type_map.end())
+                    continue;
+                const PDEBoundaryType type      = type_it->second;
+                auto                  bound_val = has_bound_val_map[loc] ? bound_val_map[loc] : nullptr;
 
                 if (loc == LocationType::XNegative)
                 {
@@ -106,6 +128,72 @@ void ConcatNSSolver2D::phys_boundary_update()
                         copy_y_to_buffer(buffer_map[loc], v, ny - 1);
                     else if (type == PDEBoundaryType::Periodic)
                         copy_y_to_buffer(buffer_map[loc], v, 1);
+                }
+            }
+        }
+
+        // Physical outer-corner closure for u(nx, -1) and v(-1, ny) so they stay
+        // consistent with their adjacent physical boundary buffers (e.g. Dirichlet mirror).
+        {
+            auto& u_types        = u_var->boundary_type_map[domain];
+            auto& u_has_vals     = u_var->has_boundary_value_map[domain];
+            auto& u_vals         = u_var->boundary_value_map[domain];
+            auto& u_bufs         = u_buffer_map[domain];
+            auto  u_xpos_type_it = u_types.find(LocationType::XPositive);
+            auto  u_yneg_type_it = u_types.find(LocationType::YNegative);
+            if (u_xpos_type_it != u_types.end() && u_yneg_type_it != u_types.end() &&
+                u_xpos_type_it->second != PDEBoundaryType::Adjacented &&
+                u_yneg_type_it->second != PDEBoundaryType::Adjacented)
+            {
+                const double* u_xpos_buf = u_bufs[LocationType::XPositive];
+                if (u_yneg_type_it->second == PDEBoundaryType::Dirichlet)
+                {
+                    double g_corner = 0.0;
+                    if (u_has_vals[LocationType::YNegative] && u_vals[LocationType::YNegative] != nullptr)
+                    {
+                        const double* bv = u_vals[LocationType::YNegative];
+                        g_corner         = (nx >= 2) ? (2.0 * bv[nx - 1] - bv[nx - 2]) : bv[nx - 1];
+                    }
+                    xpos_yneg_corner_map[domain] = 2.0 * g_corner - u_xpos_buf[0];
+                }
+                else if (u_yneg_type_it->second == PDEBoundaryType::Neumann)
+                {
+                    xpos_yneg_corner_map[domain] = u_xpos_buf[0];
+                }
+                else if (u_yneg_type_it->second == PDEBoundaryType::Periodic)
+                {
+                    xpos_yneg_corner_map[domain] = u_xpos_buf[ny - 1];
+                }
+            }
+
+            auto& v_types        = v_var->boundary_type_map[domain];
+            auto& v_has_vals     = v_var->has_boundary_value_map[domain];
+            auto& v_vals         = v_var->boundary_value_map[domain];
+            auto& v_bufs         = v_buffer_map[domain];
+            auto  v_xneg_type_it = v_types.find(LocationType::XNegative);
+            auto  v_ypos_type_it = v_types.find(LocationType::YPositive);
+            if (v_xneg_type_it != v_types.end() && v_ypos_type_it != v_types.end() &&
+                v_xneg_type_it->second != PDEBoundaryType::Adjacented &&
+                v_ypos_type_it->second != PDEBoundaryType::Adjacented)
+            {
+                const double* v_ypos_buf = v_bufs[LocationType::YPositive];
+                if (v_xneg_type_it->second == PDEBoundaryType::Dirichlet)
+                {
+                    double g_corner = 0.0;
+                    if (v_has_vals[LocationType::XNegative] && v_vals[LocationType::XNegative] != nullptr)
+                    {
+                        const double* bv = v_vals[LocationType::XNegative];
+                        g_corner         = (ny >= 2) ? (2.0 * bv[ny - 1] - bv[ny - 2]) : bv[ny - 1];
+                    }
+                    xneg_ypos_corner_map[domain] = 2.0 * g_corner - v_ypos_buf[0];
+                }
+                else if (v_xneg_type_it->second == PDEBoundaryType::Neumann)
+                {
+                    xneg_ypos_corner_map[domain] = v_ypos_buf[0];
+                }
+                else if (v_xneg_type_it->second == PDEBoundaryType::Periodic)
+                {
+                    xneg_ypos_corner_map[domain] = v_ypos_buf[nx - 1];
                 }
             }
         }
@@ -209,6 +297,10 @@ void ConcatNSSolver2D::diag_shared_boundary_update()
 
                         xpos_yneg_corner_map[domain] = diag_u(0, diag_domain->get_ny() - 1);
                     }
+                    else if (u_var->boundary_type_map[domain][LocationType::YNegative] != PDEBoundaryType::Adjacented)
+                    {
+                        xpos_yneg_corner_map[domain] = u_buffer_map[adj_domain][LocationType::YNegative][0];
+                    }
                 }
                 else if (loc == LocationType::YNegative)
                 {
@@ -237,6 +329,10 @@ void ConcatNSSolver2D::diag_shared_boundary_update()
                         auto&            diag_v      = *v_field_map[diag_domain];
 
                         xneg_ypos_corner_map[domain] = diag_v(diag_domain->get_nx() - 1, 0);
+                    }
+                    else if (v_var->boundary_type_map[domain][LocationType::XNegative] != PDEBoundaryType::Adjacented)
+                    {
+                        xneg_ypos_corner_map[domain] = v_buffer_map[adj_domain][LocationType::XNegative][0];
                     }
                 }
             }

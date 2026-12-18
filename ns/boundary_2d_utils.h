@@ -75,6 +75,24 @@ double get_v_with_boundary(int           i,
                            double*       v_ypos_buffer,
                            double        xneg_ypos_corner);
 
+// Safely resolve u(nx, ny) at physical location (x0 + nx*hx, y0 + (ny + 0.5)*hy)
+// without reading past the length-nx u_ypos_buffer.
+double resolve_u_xpos_ypos_corner(
+    Domain2DUniform*                                                                               domain,
+    const Variable2D*                                                                              u_var,
+    const std::unordered_map<Domain2DUniform*, std::unordered_map<LocationType, Domain2DUniform*>>& adjacency,
+    const std::unordered_map<Domain2DUniform*, field2*>&                                           u_field_map,
+    const std::unordered_map<Domain2DUniform*, std::unordered_map<LocationType, double*>>&         u_buffer_map);
+
+// Safely resolve v(nx, ny) at physical location (x0 + (nx + 0.5)*hx, y0 + ny*hy)
+// without reading past the length-ny v_xpos_buffer.
+double resolve_v_xpos_ypos_corner(
+    Domain2DUniform*                                                                               domain,
+    const Variable2D*                                                                              v_var,
+    const std::unordered_map<Domain2DUniform*, std::unordered_map<LocationType, Domain2DUniform*>>& adjacency,
+    const std::unordered_map<Domain2DUniform*, field2*>&                                           v_field_map,
+    const std::unordered_map<Domain2DUniform*, std::unordered_map<LocationType, double*>>&         v_buffer_map);
+
 double get_scalar_with_boundary(int             i,
                                 int             j,
                                 int             nx,

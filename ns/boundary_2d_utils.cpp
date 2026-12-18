@@ -360,6 +360,114 @@ double get_v_with_boundary(int           i,
     return v_yneg_buffer[i];
 }
 
+namespace
+{
+    using AdjacencyMap2D = std::unordered_map<Domain2DUniform*, std::unordered_map<LocationType, Domain2DUniform*>>;
+
+    Domain2DUniform* get_adj_domain_or_null(const AdjacencyMap2D& adjacency, Domain2DUniform* domain, LocationType loc)
+    {
+        if (domain == nullptr)
+            return nullptr;
+        const auto dom_it = adjacency.find(domain);
+        if (dom_it == adjacency.end())
+            return nullptr;
+        const auto loc_it = dom_it->second.find(loc);
+        return (loc_it != dom_it->second.end()) ? loc_it->second : nullptr;
+    }
+
+    PDEBoundaryType get_bc_type_or_null(const Variable2D* var, Domain2DUniform* domain, LocationType loc)
+    {
+        const auto dom_it = var->boundary_type_map.find(domain);
+        if (dom_it == var->boundary_type_map.end())
+            return PDEBoundaryType::Null;
+        const auto loc_it = dom_it->second.find(loc);
+        return (loc_it != dom_it->second.end()) ? loc_it->second : PDEBoundaryType::Null;
+    }
+
+    double extrapolate_dirichlet_corner_value(const Variable2D* var, Domain2DUniform* domain, LocationType loc, int count)
+    {
+        const auto has_dom_it = var->has_boundary_value_map.find(domain);
+        if (has_dom_it == var->has_boundary_value_map.end())
+            return 0.0;
+        const auto has_loc_it = has_dom_it->second.find(loc);
+        if (has_loc_it == has_dom_it->second.end() || !has_loc_it->second)
+            return 0.0;
+
+        const double* values = var->boundary_value_map.at(domain).at(loc);
+        if (values == nullptr || count <= 0)
+            return 0.0;
+        return (count >= 2) ? (2.0 * values[count - 1] - values[count - 2]) : values[count - 1];
+    }
+} // namespace
+
+double resolve_u_xpos_ypos_corner(
+    Domain2DUniform*                                                                               domain,
+    const Variable2D*                                                                              u_var,
+    const std::unordered_map<Domain2DUniform*, std::unordered_map<LocationType, Domain2DUniform*>>& adjacency,
+    const std::unordered_map<Domain2DUniform*, field2*>&                                           u_field_map,
+    const std::unordered_map<Domain2DUniform*, std::unordered_map<LocationType, double*>>&         u_buffer_map)
+{
+    Domain2DUniform* ypos_adj = get_adj_domain_or_null(adjacency, domain, LocationType::YPositive);
+    if (ypos_adj != nullptr)
+        return u_buffer_map.at(ypos_adj).at(LocationType::XPositive)[0];
+
+    Domain2DUniform* xpos_adj = get_adj_domain_or_null(adjacency, domain, LocationType::XPositive);
+    if (xpos_adj != nullptr)
+    {
+        Domain2DUniform* diag_up = get_adj_domain_or_null(adjacency, xpos_adj, LocationType::YPositive);
+        if (diag_up != nullptr)
+            return (*u_field_map.at(diag_up))(0, 0);
+        return u_buffer_map.at(xpos_adj).at(LocationType::YPositive)[0];
+    }
+
+    const int             nx            = domain->get_nx();
+    const int             ny            = domain->get_ny();
+    const double*         u_xpos_buffer = u_buffer_map.at(domain).at(LocationType::XPositive);
+    const PDEBoundaryType ypos_type     = get_bc_type_or_null(u_var, domain, LocationType::YPositive);
+    if (ypos_type == PDEBoundaryType::Dirichlet)
+    {
+        const double g_corner = extrapolate_dirichlet_corner_value(u_var, domain, LocationType::YPositive, nx);
+        return 2.0 * g_corner - u_xpos_buffer[ny - 1];
+    }
+    if (ypos_type == PDEBoundaryType::Periodic)
+        return u_xpos_buffer[0];
+    return u_xpos_buffer[ny - 1];
+}
+
+double resolve_v_xpos_ypos_corner(
+    Domain2DUniform*                                                                               domain,
+    const Variable2D*                                                                              v_var,
+    const std::unordered_map<Domain2DUniform*, std::unordered_map<LocationType, Domain2DUniform*>>& adjacency,
+    const std::unordered_map<Domain2DUniform*, field2*>&                                           v_field_map,
+    const std::unordered_map<Domain2DUniform*, std::unordered_map<LocationType, double*>>&         v_buffer_map)
+{
+    Domain2DUniform* xpos_adj = get_adj_domain_or_null(adjacency, domain, LocationType::XPositive);
+    if (xpos_adj != nullptr)
+        return v_buffer_map.at(xpos_adj).at(LocationType::YPositive)[0];
+
+    Domain2DUniform* ypos_adj = get_adj_domain_or_null(adjacency, domain, LocationType::YPositive);
+    if (ypos_adj != nullptr)
+    {
+        Domain2DUniform* diag_right = get_adj_domain_or_null(adjacency, ypos_adj, LocationType::XPositive);
+        if (diag_right != nullptr)
+            return (*v_field_map.at(diag_right))(0, 0);
+        return v_buffer_map.at(ypos_adj).at(LocationType::XPositive)[0];
+    }
+
+    const int             nx            = domain->get_nx();
+    const int             ny            = domain->get_ny();
+    const double*         v_ypos_buffer = v_buffer_map.at(domain).at(LocationType::YPositive);
+    const PDEBoundaryType xpos_type     = get_bc_type_or_null(v_var, domain, LocationType::XPositive);
+    if (xpos_type == PDEBoundaryType::Dirichlet)
+    {
+        const double g_corner = extrapolate_dirichlet_corner_value(v_var, domain, LocationType::XPositive, ny);
+        return 2.0 * g_corner - v_ypos_buffer[nx - 1];
+    }
+    if (xpos_type == PDEBoundaryType::Periodic)
+        return v_ypos_buffer[0];
+    return v_ypos_buffer[nx - 1];
+}
+
 double get_scalar_with_boundary(int             i,
                                 int             j,
                                 int             nx,
