@@ -20,14 +20,49 @@ namespace
 {
     using SharedNodeKey  = std::pair<long long, long long>;
     using CornerFieldMap = std::unordered_map<Domain2DUniform*, field2*>;
+    using AdjacencyMap   = std::unordered_map<Domain2DUniform*, std::unordered_map<LocationType, Domain2DUniform*>>;
+    using BufferMap2D    = std::unordered_map<Domain2DUniform*, std::unordered_map<LocationType, double*>>;
 
     struct SharedCornerFieldEntry
     {
-        double*          value_ptr = nullptr;
-        Domain2DUniform* domain    = nullptr;
-        int              i         = 0;
-        int              j         = 0;
+        double*          value_ptr      = nullptr;
+        Domain2DUniform* domain         = nullptr;
+        int              i              = 0;
+        int              j              = 0;
+        bool             is_computed    = true;
+        int              adj_edge_count = 0;
     };
+
+    Domain2DUniform* get_adjacent_domain(const AdjacencyMap& adjacency, Domain2DUniform* domain, LocationType loc)
+    {
+        if (domain == nullptr)
+            return nullptr;
+        const auto dom_it = adjacency.find(domain);
+        if (dom_it == adjacency.end())
+            return nullptr;
+        const auto loc_it = dom_it->second.find(loc);
+        return (loc_it != dom_it->second.end()) ? loc_it->second : nullptr;
+    }
+
+    PDEBoundaryType get_boundary_type_or_null(const Variable2D* var, Domain2DUniform* domain, LocationType loc)
+    {
+        const auto dom_it = var->boundary_type_map.find(domain);
+        if (dom_it == var->boundary_type_map.end())
+            return PDEBoundaryType::Null;
+        const auto loc_it = dom_it->second.find(loc);
+        return (loc_it != dom_it->second.end()) ? loc_it->second : PDEBoundaryType::Null;
+    }
+
+    double centered_derivative_3pt(double val_neg, double val_ctr, double val_pos, double h_neg, double h_pos)
+    {
+        if (std::abs(h_neg - h_pos) <= 1.0e-14 * std::max(h_neg, h_pos))
+            return (val_pos - val_neg) / (2.0 * h_neg);
+
+        const double h_neg_sq = h_neg * h_neg;
+        const double h_pos_sq = h_pos * h_pos;
+        return (h_neg_sq * val_pos + (h_pos_sq - h_neg_sq) * val_ctr - h_pos_sq * val_neg) /
+               (h_neg * h_pos * (h_neg + h_pos));
+    }
 
     struct SharedNodeKeyHash
     {
@@ -71,28 +106,37 @@ namespace
                 return type_it != bound_type_map.end() && type_it->second == PDEBoundaryType::Adjacented;
             };
 
+            const bool has_xneg_adj = is_adjacented_boundary(LocationType::XNegative);
+            const bool has_xpos_adj = is_adjacented_boundary(LocationType::XPositive);
+            const bool has_yneg_adj = is_adjacented_boundary(LocationType::YNegative);
+            const bool has_ypos_adj = is_adjacented_boundary(LocationType::YPositive);
+
             auto add_shared_node = [&](int i, int j) {
                 const int flat_idx = i * (ny + 1) + j;
                 if (local_node_mark[flat_idx] != 0)
                     return;
 
                 local_node_mark[flat_idx] = 1;
-                shared_node_map[{offset_x_idx + i, offset_y_idx + j}].push_back({field.get_ptr(i, j), domain, i, j});
+                const bool is_computed    = !(i == nx && j == ny) || (has_xpos_adj && has_ypos_adj);
+                const int  adj_edge_count = (i == 0 && has_xneg_adj ? 1 : 0) + (i == nx && has_xpos_adj ? 1 : 0) +
+                                            (j == 0 && has_yneg_adj ? 1 : 0) + (j == ny && has_ypos_adj ? 1 : 0);
+                shared_node_map[{offset_x_idx + i, offset_y_idx + j}].push_back(
+                    {field.get_ptr(i, j), domain, i, j, is_computed, adj_edge_count});
             };
 
-            if (is_adjacented_boundary(LocationType::XNegative))
+            if (has_xneg_adj)
                 for (int j = 0; j <= ny; j++)
                     add_shared_node(0, j);
 
-            if (is_adjacented_boundary(LocationType::XPositive))
+            if (has_xpos_adj)
                 for (int j = 0; j <= ny; j++)
                     add_shared_node(nx, j);
 
-            if (is_adjacented_boundary(LocationType::YNegative))
+            if (has_yneg_adj)
                 for (int i = 0; i <= nx; i++)
                     add_shared_node(i, 0);
 
-            if (is_adjacented_boundary(LocationType::YPositive))
+            if (has_ypos_adj)
                 for (int i = 0; i <= nx; i++)
                     add_shared_node(i, ny);
         }
@@ -104,11 +148,31 @@ namespace
             if (node_values.size() < 2)
                 continue;
 
-            double avg_val = 0.0;
+            int max_adj_edges = -1;
             for (const auto& node_value : node_values)
-                avg_val += *node_value.value_ptr;
+            {
+                if (!node_value.is_computed)
+                    continue;
+                max_adj_edges = std::max(max_adj_edges, node_value.adj_edge_count);
+            }
 
-            avg_val /= static_cast<double>(node_values.size());
+            if (max_adj_edges < 0)
+            {
+                throw std::runtime_error("shared_corner_field_average_update: shared corner node has no computed "
+                                         "subdomain value");
+            }
+
+            double avg_val     = 0.0;
+            int    valid_count = 0;
+            for (const auto& node_value : node_values)
+            {
+                if (!node_value.is_computed || node_value.adj_edge_count != max_adj_edges)
+                    continue;
+                avg_val += *node_value.value_ptr;
+                ++valid_count;
+            }
+
+            avg_val /= static_cast<double>(valid_count);
 
             for (const auto& node_value : node_values)
                 *node_value.value_ptr = avg_val;
@@ -269,6 +333,8 @@ void ConcatNSSolver2D::viscosity_update()
         int    ny = u.get_ny();
         double hx = domain->hx;
         double hy = domain->hy;
+        if (nx < 2 || ny < 2)
+            throw std::runtime_error("ConcatNSSolver2D::viscosity_update: domain grid must be at least 2x2");
 
         const bool enable_spatial_smoothing = VISCOSITY_ENABLE_SPATIAL_SMOOTHING;
         const double relax_alpha            = physics_cfg.viscosity_relax_alpha;
@@ -289,6 +355,57 @@ void ConcatNSSolver2D::viscosity_update()
         double* v_yneg_buffer = v_buffer_map[domain][LocationType::YNegative];
         double* v_ypos_buffer = v_buffer_map[domain][LocationType::YPositive];
 
+        Domain2DUniform* xneg_adj = get_adjacent_domain(adjacency, domain, LocationType::XNegative);
+        Domain2DUniform* xpos_adj = get_adjacent_domain(adjacency, domain, LocationType::XPositive);
+        Domain2DUniform* yneg_adj = get_adjacent_domain(adjacency, domain, LocationType::YNegative);
+        Domain2DUniform* ypos_adj = get_adjacent_domain(adjacency, domain, LocationType::YPositive);
+
+        Domain2DUniform* xneg_yneg_adj = get_adjacent_domain(adjacency, xneg_adj, LocationType::YNegative);
+        Domain2DUniform* xneg_ypos_adj = get_adjacent_domain(adjacency, xneg_adj, LocationType::YPositive);
+        Domain2DUniform* xpos_yneg_adj = get_adjacent_domain(adjacency, xpos_adj, LocationType::YNegative);
+        Domain2DUniform* xpos_ypos_adj = get_adjacent_domain(adjacency, xpos_adj, LocationType::YPositive);
+        Domain2DUniform* yneg_xneg_adj = get_adjacent_domain(adjacency, yneg_adj, LocationType::XNegative);
+        Domain2DUniform* yneg_xpos_adj = get_adjacent_domain(adjacency, yneg_adj, LocationType::XPositive);
+        Domain2DUniform* ypos_xneg_adj = get_adjacent_domain(adjacency, ypos_adj, LocationType::XNegative);
+        Domain2DUniform* ypos_xpos_adj = get_adjacent_domain(adjacency, ypos_adj, LocationType::XPositive);
+
+        if ((xneg_adj != nullptr && xneg_adj->get_nx() < 2) || (xpos_adj != nullptr && xpos_adj->get_nx() < 2) ||
+            (yneg_adj != nullptr && yneg_adj->get_ny() < 2) || (ypos_adj != nullptr && ypos_adj->get_ny() < 2))
+        {
+            throw std::runtime_error(
+                "ConcatNSSolver2D::viscosity_update: adjacent domain must have at least 2 cells normal to seam");
+        }
+
+        const field2* xneg_u = (xneg_adj != nullptr) ? u_field_map.at(xneg_adj) : nullptr;
+        const field2* xpos_u = (xpos_adj != nullptr) ? u_field_map.at(xpos_adj) : nullptr;
+        const field2* yneg_v = (yneg_adj != nullptr) ? v_field_map.at(yneg_adj) : nullptr;
+        const field2* ypos_v = (ypos_adj != nullptr) ? v_field_map.at(ypos_adj) : nullptr;
+
+        const double* xneg_u_yneg_buf = (xneg_adj != nullptr) ? u_buffer_map.at(xneg_adj).at(LocationType::YNegative) : nullptr;
+        const double* xneg_u_ypos_buf = (xneg_adj != nullptr) ? u_buffer_map.at(xneg_adj).at(LocationType::YPositive) : nullptr;
+        const double* xpos_u_yneg_buf = (xpos_adj != nullptr) ? u_buffer_map.at(xpos_adj).at(LocationType::YNegative) : nullptr;
+        const double* xpos_u_ypos_buf = (xpos_adj != nullptr) ? u_buffer_map.at(xpos_adj).at(LocationType::YPositive) : nullptr;
+
+        const double* yneg_v_xneg_buf = (yneg_adj != nullptr) ? v_buffer_map.at(yneg_adj).at(LocationType::XNegative) : nullptr;
+        const double* yneg_v_xpos_buf = (yneg_adj != nullptr) ? v_buffer_map.at(yneg_adj).at(LocationType::XPositive) : nullptr;
+        const double* ypos_v_xneg_buf = (ypos_adj != nullptr) ? v_buffer_map.at(ypos_adj).at(LocationType::XNegative) : nullptr;
+        const double* ypos_v_xpos_buf = (ypos_adj != nullptr) ? v_buffer_map.at(ypos_adj).at(LocationType::XPositive) : nullptr;
+
+        const field2* xneg_yneg_u = (xneg_yneg_adj != nullptr) ? u_field_map.at(xneg_yneg_adj) : nullptr;
+        const field2* xneg_ypos_u = (xneg_ypos_adj != nullptr) ? u_field_map.at(xneg_ypos_adj) : nullptr;
+        const field2* xpos_yneg_u = (xpos_yneg_adj != nullptr) ? u_field_map.at(xpos_yneg_adj) : nullptr;
+        const field2* xpos_ypos_u = (xpos_ypos_adj != nullptr) ? u_field_map.at(xpos_ypos_adj) : nullptr;
+        const field2* yneg_xneg_v = (yneg_xneg_adj != nullptr) ? v_field_map.at(yneg_xneg_adj) : nullptr;
+        const field2* yneg_xpos_v = (yneg_xpos_adj != nullptr) ? v_field_map.at(yneg_xpos_adj) : nullptr;
+        const field2* ypos_xneg_v = (ypos_xneg_adj != nullptr) ? v_field_map.at(ypos_xneg_adj) : nullptr;
+        const field2* ypos_xpos_v = (ypos_xpos_adj != nullptr) ? v_field_map.at(ypos_xpos_adj) : nullptr;
+
+        const double u_xpos_ypos_corner =
+            resolve_u_xpos_ypos_corner(domain, u_var, adjacency, u_field_map, u_buffer_map);
+        const double v_xpos_ypos_corner =
+            resolve_v_xpos_ypos_corner(domain, v_var, adjacency, v_field_map, v_buffer_map);
+        const bool compute_top_right_corner = ((xpos_adj != nullptr) == (ypos_adj != nullptr));
+
         auto has_zero_boundary_value =
             [](Variable2D* variable, Domain2DUniform* current_domain, LocationType location, int count) {
                 const auto has_domain_it = variable->has_boundary_value_map.find(current_domain);
@@ -306,19 +423,21 @@ void ConcatNSSolver2D::viscosity_update()
             };
 
         const bool x_symmetry =
-            u_var->boundary_type_map[domain][LocationType::XNegative] == PDEBoundaryType::Dirichlet &&
-            v_var->boundary_type_map[domain][LocationType::XNegative] == PDEBoundaryType::Neumann &&
+            get_boundary_type_or_null(u_var, domain, LocationType::XNegative) == PDEBoundaryType::Dirichlet &&
+            get_boundary_type_or_null(v_var, domain, LocationType::XNegative) == PDEBoundaryType::Neumann &&
             has_zero_boundary_value(u_var, domain, LocationType::XNegative, ny) &&
             has_zero_boundary_value(v_var, domain, LocationType::XNegative, ny);
         const bool y_symmetry =
-            u_var->boundary_type_map[domain][LocationType::YNegative] == PDEBoundaryType::Neumann &&
-            v_var->boundary_type_map[domain][LocationType::YNegative] == PDEBoundaryType::Dirichlet &&
+            get_boundary_type_or_null(u_var, domain, LocationType::YNegative) == PDEBoundaryType::Neumann &&
+            get_boundary_type_or_null(v_var, domain, LocationType::YNegative) == PDEBoundaryType::Dirichlet &&
             has_zero_boundary_value(u_var, domain, LocationType::YNegative, nx) &&
             has_zero_boundary_value(v_var, domain, LocationType::YNegative, nx);
 
-        // Helper to get u at (i, j) handling boundaries
+        // Helper to get u at (i, j) handling boundaries safely (including (nx, ny))
         // u is defined at (i, j+0.5) for i in [0, nx], j in [-1, ny]
         auto get_u = [&](int i, int j) -> double {
+            if (i == nx && j == ny)
+                return u_xpos_ypos_corner;
             return get_u_with_boundary(i,
                                        j,
                                        nx,
@@ -331,9 +450,11 @@ void ConcatNSSolver2D::viscosity_update()
                                        xpos_yneg_corner_map[domain]);
         };
 
-        // Helper to get v at (i, j) handling boundaries
+        // Helper to get v at (i, j) handling boundaries safely (including (nx, ny))
         // v is defined at (i+0.5, j) for i in [-1, nx], j in [0, ny]
         auto get_v = [&](int i, int j) -> double {
+            if (i == nx && j == ny)
+                return v_xpos_ypos_corner;
             return get_v_with_boundary(i,
                                        j,
                                        nx,
@@ -346,7 +467,10 @@ void ConcatNSSolver2D::viscosity_update()
                                        xneg_ypos_corner_map[domain]);
         };
 
-        // Helper lambda for du/dx at (i, j_row) where u is defined
+        // Helper lambda for du/dx at (i_idx, j_idx) where u is defined.
+        // Uses true 2nd-order cross-seam centered differences across Adjacented seams
+        // when both sides of the row are fluid/compatible flat boundaries, and stays
+        // one-sided on wall-bounded rows at re-entrant corners.
         auto calc_du_dx_row = [&](int i_idx, int j_idx) -> double {
             if (i_idx > 0 && i_idx < nx)
                 return (get_u(i_idx + 1, j_idx) - get_u(i_idx - 1, j_idx)) / (2.0 * hx);
@@ -354,15 +478,94 @@ void ConcatNSSolver2D::viscosity_update()
             {
                 if (x_symmetry)
                     return get_u(1, j_idx) / hx;
-                return (-3 * get_u(0, j_idx) + 4 * get_u(1, j_idx) - get_u(2, j_idx)) /
-                       (2.0 * hx); // Forward difference at 2 order accuaracy
+                if (xneg_adj != nullptr)
+                {
+                    const int    adj_nx = xneg_adj->get_nx();
+                    const double adj_hx = xneg_adj->hx;
+                    if (j_idx >= 0 && j_idx < ny)
+                    {
+                        return centered_derivative_3pt((*xneg_u)(adj_nx - 1, j_idx), u(0, j_idx), u(1, j_idx), adj_hx, hx);
+                    }
+                    if (j_idx == -1)
+                    {
+                        if (yneg_adj == nullptr && xneg_yneg_adj == nullptr)
+                        {
+                            return centered_derivative_3pt(
+                                xneg_u_yneg_buf[adj_nx - 1], u_yneg_buffer[0], u_yneg_buffer[1], adj_hx, hx);
+                        }
+                        if (yneg_adj != nullptr && xneg_yneg_adj != nullptr)
+                        {
+                            return centered_derivative_3pt((*xneg_yneg_u)(xneg_yneg_adj->get_nx() - 1,
+                                                                          xneg_yneg_adj->get_ny() - 1),
+                                                           u_yneg_buffer[0],
+                                                           u_yneg_buffer[1],
+                                                           adj_hx,
+                                                           hx);
+                        }
+                    }
+                    else if (j_idx == ny)
+                    {
+                        if (ypos_adj == nullptr && xneg_ypos_adj == nullptr)
+                        {
+                            return centered_derivative_3pt(
+                                xneg_u_ypos_buf[adj_nx - 1], u_ypos_buffer[0], u_ypos_buffer[1], adj_hx, hx);
+                        }
+                        if (ypos_adj != nullptr && xneg_ypos_adj != nullptr)
+                        {
+                            return centered_derivative_3pt(
+                                (*xneg_ypos_u)(xneg_ypos_adj->get_nx() - 1, 0), u_ypos_buffer[0], u_ypos_buffer[1], adj_hx, hx);
+                        }
+                    }
+                }
+                return (-3.0 * get_u(0, j_idx) + 4.0 * get_u(1, j_idx) - get_u(2, j_idx)) /
+                       (2.0 * hx); // Forward difference at 2nd-order accuracy
             }
             else // i_idx == nx
-                return (3 * get_u(nx, j_idx) - 4 * get_u(nx - 1, j_idx) + get_u(nx - 2, j_idx)) /
-                       (2.0 * hx); // Backward difference at 2 order accuaracy
+            {
+                if (xpos_adj != nullptr)
+                {
+                    const double adj_hx = xpos_adj->hx;
+                    if (j_idx >= 0 && j_idx < ny)
+                    {
+                        return centered_derivative_3pt(
+                            u(nx - 1, j_idx), u_xpos_buffer[j_idx], (*xpos_u)(1, j_idx), hx, adj_hx);
+                    }
+                    if (j_idx == -1)
+                    {
+                        if (yneg_adj == nullptr && xpos_yneg_adj == nullptr)
+                        {
+                            return centered_derivative_3pt(
+                                u_yneg_buffer[nx - 1], xpos_yneg_corner_map[domain], xpos_u_yneg_buf[1], hx, adj_hx);
+                        }
+                        if (yneg_adj != nullptr && xpos_yneg_adj != nullptr)
+                        {
+                            return centered_derivative_3pt(u_yneg_buffer[nx - 1],
+                                                           xpos_yneg_corner_map[domain],
+                                                           (*xpos_yneg_u)(1, xpos_yneg_adj->get_ny() - 1),
+                                                           hx,
+                                                           adj_hx);
+                        }
+                    }
+                    else if (j_idx == ny)
+                    {
+                        if (ypos_adj == nullptr && xpos_ypos_adj == nullptr)
+                        {
+                            return centered_derivative_3pt(
+                                u_ypos_buffer[nx - 1], u_xpos_ypos_corner, xpos_u_ypos_buf[1], hx, adj_hx);
+                        }
+                        if (ypos_adj != nullptr && xpos_ypos_adj != nullptr)
+                        {
+                            return centered_derivative_3pt(
+                                u_ypos_buffer[nx - 1], u_xpos_ypos_corner, (*xpos_ypos_u)(1, 0), hx, adj_hx);
+                        }
+                    }
+                }
+                return (3.0 * get_u(nx, j_idx) - 4.0 * get_u(nx - 1, j_idx) + get_u(nx - 2, j_idx)) /
+                       (2.0 * hx); // Backward difference at 2nd-order accuracy
+            }
         };
 
-        // Helper lambda for dv/dy at (i_col, j) where v is defined
+        // Helper lambda for dv/dy at (i_idx, j_idx) where v is defined.
         auto calc_dv_dy_col = [&](int i_idx, int j_idx) -> double {
             if (j_idx > 0 && j_idx < ny)
                 return (get_v(i_idx, j_idx + 1) - get_v(i_idx, j_idx - 1)) / (2.0 * hy);
@@ -370,20 +573,100 @@ void ConcatNSSolver2D::viscosity_update()
             {
                 if (y_symmetry)
                     return get_v(i_idx, 1) / hy;
-                return (-3 * get_v(i_idx, 0) + 4 * get_v(i_idx, 1) - get_v(i_idx, 2)) /
-                       (2.0 * hy); // Forward difference at 2 order accuaracy
+                if (yneg_adj != nullptr)
+                {
+                    const int    adj_ny = yneg_adj->get_ny();
+                    const double adj_hy = yneg_adj->hy;
+                    if (i_idx >= 0 && i_idx < nx)
+                    {
+                        return centered_derivative_3pt((*yneg_v)(i_idx, adj_ny - 1), v(i_idx, 0), v(i_idx, 1), adj_hy, hy);
+                    }
+                    if (i_idx == -1)
+                    {
+                        if (xneg_adj == nullptr && yneg_xneg_adj == nullptr)
+                        {
+                            return centered_derivative_3pt(
+                                yneg_v_xneg_buf[adj_ny - 1], v_xneg_buffer[0], v_xneg_buffer[1], adj_hy, hy);
+                        }
+                        if (xneg_adj != nullptr && yneg_xneg_adj != nullptr)
+                        {
+                            return centered_derivative_3pt((*yneg_xneg_v)(yneg_xneg_adj->get_nx() - 1,
+                                                                          yneg_xneg_adj->get_ny() - 1),
+                                                           v_xneg_buffer[0],
+                                                           v_xneg_buffer[1],
+                                                           adj_hy,
+                                                           hy);
+                        }
+                    }
+                    else if (i_idx == nx)
+                    {
+                        if (xpos_adj == nullptr && yneg_xpos_adj == nullptr)
+                        {
+                            return centered_derivative_3pt(
+                                yneg_v_xpos_buf[adj_ny - 1], v_xpos_buffer[0], v_xpos_buffer[1], adj_hy, hy);
+                        }
+                        if (xpos_adj != nullptr && yneg_xpos_adj != nullptr)
+                        {
+                            return centered_derivative_3pt(
+                                (*yneg_xpos_v)(0, yneg_xpos_adj->get_ny() - 1), v_xpos_buffer[0], v_xpos_buffer[1], adj_hy, hy);
+                        }
+                    }
+                }
+                return (-3.0 * get_v(i_idx, 0) + 4.0 * get_v(i_idx, 1) - get_v(i_idx, 2)) /
+                       (2.0 * hy); // Forward difference at 2nd-order accuracy
             }
             else // j_idx == ny
-                return (3 * get_v(i_idx, ny) - 4 * get_v(i_idx, ny - 1) + get_v(i_idx, ny - 2)) /
-                       (2.0 * hy); // Backward difference at 2 order accuaracy
+            {
+                if (ypos_adj != nullptr)
+                {
+                    const double adj_hy = ypos_adj->hy;
+                    if (i_idx >= 0 && i_idx < nx)
+                    {
+                        return centered_derivative_3pt(
+                            v(i_idx, ny - 1), v_ypos_buffer[i_idx], (*ypos_v)(i_idx, 1), hy, adj_hy);
+                    }
+                    if (i_idx == -1)
+                    {
+                        if (xneg_adj == nullptr && ypos_xneg_adj == nullptr)
+                        {
+                            return centered_derivative_3pt(
+                                v_xneg_buffer[ny - 1], xneg_ypos_corner_map[domain], ypos_v_xneg_buf[1], hy, adj_hy);
+                        }
+                        if (xneg_adj != nullptr && ypos_xneg_adj != nullptr)
+                        {
+                            return centered_derivative_3pt(v_xneg_buffer[ny - 1],
+                                                           xneg_ypos_corner_map[domain],
+                                                           (*ypos_xneg_v)(ypos_xneg_adj->get_nx() - 1, 1),
+                                                           hy,
+                                                           adj_hy);
+                        }
+                    }
+                    else if (i_idx == nx)
+                    {
+                        if (xpos_adj == nullptr && ypos_xpos_adj == nullptr)
+                        {
+                            return centered_derivative_3pt(
+                                v_xpos_buffer[ny - 1], v_xpos_ypos_corner, ypos_v_xpos_buf[1], hy, adj_hy);
+                        }
+                        if (xpos_adj != nullptr && ypos_xpos_adj != nullptr)
+                        {
+                            return centered_derivative_3pt(
+                                v_xpos_buffer[ny - 1], v_xpos_ypos_corner, (*ypos_xpos_v)(0, 1), hy, adj_hy);
+                        }
+                    }
+                }
+                return (3.0 * get_v(i_idx, ny) - 4.0 * get_v(i_idx, ny - 1) + get_v(i_idx, ny - 2)) /
+                       (2.0 * hy); // Backward difference at 2nd-order accuracy
+            }
         };
 
-        // First pass: calculate viscosity at Nodes (nx+1, ny+1), exclude (nx, ny)
+        // First pass: calculate viscosity at Nodes (nx+1, ny+1).
+        // Include (nx, ny) when both XPositive and YPositive are Adjacented (junction corner).
         // Apply temporal under-relaxation and cache to temporary array.
         OPENMP_PARALLEL_FOR()
         for (int i = 0; i <= nx; i++)
         {
-            int j_end = (i == nx) ? ny : ny + 1;
+            int j_end = (i == nx && !compute_top_right_corner) ? ny : ny + 1;
             for (int j = 0; j < j_end; j++)
             {
                 // 1. Calculate du_dy and dv_dx at Node (i, j)
@@ -401,10 +684,9 @@ void ConcatNSSolver2D::viscosity_update()
                 double val_v_im1 = get_v(i - 1, j); // v(i-1, j)
                 double dv_dx     = (val_v_i - val_v_im1) / hx;
 
-                // // TODO 可以在不改变buffer的情况下，主动根据边界类型及其值计算更精确的边界导数，暂时先不考虑
                 // 2. Calculate du_dx and dv_dy at Node (i, j)
-                // Using central differencing for interior nodes
-                // Using one-sided differencing for boundary nodes
+                // Using true 2nd-order central differencing for interior nodes and Adjacented seams,
+                // and 2nd-order one-sided differencing for physical walls.
                 double du_dx = 0.5 * (calc_du_dx_row(i, j) + calc_du_dx_row(i, j - 1));
                 double dv_dy = 0.5 * (calc_dv_dy_col(i, j) + calc_dv_dy_col(i - 1, j));
 
@@ -432,7 +714,7 @@ void ConcatNSSolver2D::viscosity_update()
         OPENMP_PARALLEL_FOR()
         for (int i = 0; i <= nx; i++)
         {
-            int j_end = (i == nx) ? ny : ny + 1;
+            int j_end = (i == nx && !compute_top_right_corner) ? ny : ny + 1;
             for (int j = 0; j < j_end; j++)
             {
                 int    center_idx = mu_idx(i, j);
@@ -738,8 +1020,19 @@ void ConcatNSSolver2D::stress_update()
         double* v_yneg_buffer = v_buffer_map[domain][LocationType::YNegative];
         double* v_ypos_buffer = v_buffer_map[domain][LocationType::YPositive];
 
-        // Helper to get u at (i, j) handling boundaries for tau_xy calculation
+        const double u_xpos_ypos_corner =
+            resolve_u_xpos_ypos_corner(domain, u_var, adjacency, u_field_map, u_buffer_map);
+        const double v_xpos_ypos_corner =
+            resolve_v_xpos_ypos_corner(domain, v_var, adjacency, v_field_map, v_buffer_map);
+
+        const bool has_xpos_adj             = get_adjacent_domain(adjacency, domain, LocationType::XPositive) != nullptr;
+        const bool has_ypos_adj             = get_adjacent_domain(adjacency, domain, LocationType::YPositive) != nullptr;
+        const bool compute_top_right_corner = (has_xpos_adj == has_ypos_adj);
+
+        // Helper to get u at (i, j) handling boundaries safely for tau_xy calculation
         auto get_u = [&](int i, int j) -> double {
+            if (i == nx && j == ny)
+                return u_xpos_ypos_corner;
             return get_u_with_boundary(i,
                                        j,
                                        nx,
@@ -752,8 +1045,10 @@ void ConcatNSSolver2D::stress_update()
                                        xpos_yneg_corner_map[domain]);
         };
 
-        // Helper to get v at (i, j) handling boundaries for tau_xy calculation
+        // Helper to get v at (i, j) handling boundaries safely for tau_xy calculation
         auto get_v = [&](int i, int j) -> double {
+            if (i == nx && j == ny)
+                return v_xpos_ypos_corner;
             return get_v_with_boundary(i,
                                        j,
                                        nx,
@@ -773,11 +1068,10 @@ void ConcatNSSolver2D::stress_update()
         {
             for (int j = 0; j < ny; j++)
             {
-                // Calculate mu at center by averaging 4 corners
-                // Corners of cell (i, j) are (i, j), (i+1, j), (i, j+1), (i+1, j+1)
-                double mu_cen = (i == nx - 1 && j == ny - 1) ?
-                                    0.5 * (mu(i + 1, j) + mu(i, j + 1)) : // Only two corners available
-                                    0.25 * (mu(i, j) + mu(i + 1, j) + mu(i, j + 1) + mu(i + 1, j + 1));
+                // Calculate mu at center by averaging all 4 corners.
+                // (nx, ny) is computed directly on outer/junction corners and synchronized
+                // from valid neighbors on 1-seam corners before stress_update().
+                double mu_cen = 0.25 * (mu(i, j) + mu(i + 1, j) + mu(i, j + 1) + mu(i + 1, j + 1));
 
                 // du/dx at center
                 double du_dx = (get_u(i + 1, j) - u(i, j)) / hx;
@@ -792,10 +1086,11 @@ void ConcatNSSolver2D::stress_update()
 
         // 2. Calculate Shear Stress (tau_xy) at Nodes
         // Loop over nodes (i, j) from 0 to nx, 0 to ny
+        // Include (nx, ny) when both XPositive and YPositive are Adjacented (junction corner).
         OPENMP_PARALLEL_FOR()
         for (int i = 0; i <= nx; i++)
         {
-            int j_end = (i == nx) ? ny : ny + 1;
+            int j_end = (i == nx && !compute_top_right_corner) ? ny : ny + 1;
             for (int j = 0; j < j_end; j++)
             {
                 // mu is already at nodes
