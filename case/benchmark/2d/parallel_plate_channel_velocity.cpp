@@ -101,10 +101,6 @@ int main(int argc, char* argv[])
 
     EnvironmentConfig& env_cfg = EnvironmentConfig::Get();
 
-    TimeAdvancingConfig& time_cfg = TimeAdvancingConfig::Get();
-    time_cfg.dt                   = case_param.dt_factor * h;
-    time_cfg.set_t_max(case_param.T_total);
-
     PhysicsConfig& physics_cfg = PhysicsConfig::Get();
     physics_cfg.set_Re(case_param.Re);
     physics_cfg.set_model_type(case_param.model_type);
@@ -174,6 +170,29 @@ int main(int argc, char* argv[])
         std::cout << "Configuring Newtonian Model." << std::endl;
     }
 
+    // Effective consistency coefficient matching the dimensionless or dimensional momentum equation.
+    const double effective_k = (case_param.model_type == 0) ?
+                                   (1.0 / std::max(case_param.Re, 1.0e-12)) :
+                                   (case_param.use_dimensionless_viscosity ?
+                                        (case_param.k_pl * std::pow(case_param.gamma_ref, case_param.n_index - 1.0) /
+                                         std::max(case_param.mu_ref * case_param.Re, 1.0e-12)) :
+                                        case_param.k_pl);
+
+    const double u_inlet_peak = power_law_analytical(
+        0.0, (case_param.model_type == 0) ? 1.0 : case_param.n_index, case_param.dp_dx, effective_k, 0.5 * Ly);
+    const double visc_scale =
+        physics_cfg.use_dimensionless_viscosity ? (1.0 / std::max(physics_cfg.mu_ref * physics_cfg.Re, 1.0e-12)) : 1.0;
+    const double eff_mu_upper =
+        (case_param.model_type == 0) ? physics_cfg.nu : std::max(physics_cfg.mu_max, case_param.k_pl) * visc_scale;
+    const double dt_conv = case_param.dt_factor * h / std::max(u_inlet_peak, 1.0);
+    const double dt_diff = 0.20 * h * h / std::max(eff_mu_upper, 1.0e-12);
+
+    TimeAdvancingConfig& time_cfg = TimeAdvancingConfig::Get();
+    time_cfg.dt                   = std::min(dt_conv, dt_diff);
+    time_cfg.set_t_max(case_param.T_total);
+    if (time_cfg.num_iterations < 1)
+        time_cfg.set_num_iterations(1);
+
     // Output stepping - 根据更大的迭代次数调整输出频率
     int pv_output_step =
         case_param.pv_output_step > 0 ? case_param.pv_output_step : std::max(1, time_cfg.num_iterations / 10);
@@ -182,6 +201,8 @@ int main(int argc, char* argv[])
     case_param.max_step     = time_cfg.num_iterations;
     case_param.step_to_save = final_step_to_save;
     case_param.record_paras();
+    case_param.paras_record.record("k_eff", effective_k)
+        .record("Re_PL", 1.0 / std::max(effective_k, 1.0e-12));
 
     // Grid construction - Split into two domains D1 (XNegative) and D2 (XPositive)
     int nx_total = static_cast<int>(Lx / h);
@@ -284,15 +305,15 @@ int main(int argc, char* argv[])
         double y_coord    = (j + 0.5) * h;
         double y_centered = y_coord - H;
 
-        // Use analytical profile for inlet
+        // Use analytical profile for inlet (with effective_k matching solver viscosity units)
         double u_val;
         if (case_param.model_type == 0) // Newtonian
         {
-            u_val = power_law_analytical(y_centered, 1.0, case_param.dp_dx, case_param.k_pl, H);
+            u_val = power_law_analytical(y_centered, 1.0, case_param.dp_dx, effective_k, H);
         }
         else // Power Law / Carreau
         {
-            u_val = power_law_analytical(y_centered, case_param.n_index, case_param.dp_dx, case_param.k_pl, H);
+            u_val = power_law_analytical(y_centered, case_param.n_index, case_param.dp_dx, effective_k, H);
         }
 
         // Now it's safe to access
@@ -359,9 +380,9 @@ int main(int argc, char* argv[])
         // 收敛检测: 计算当前速度场与上一时间步速度场的相对残差
         if (step > 1) // 从第2步开始检测
         {
-            // 使用辅助函数计算残差
-            double u_residual = compute_velocity_residual(u, prev_u_map);
-            double v_residual = compute_velocity_residual(v, prev_v_map);
+            const double inv_dt = 1.0 / std::max(time_cfg.dt, 1.0e-12);
+            double       u_residual = compute_velocity_residual(u, prev_u_map) * inv_dt;
+            double       v_residual = compute_velocity_residual(v, prev_v_map) * inv_dt;
 
             // 取 u 和 v 残差的最大值作为总残差
             double max_residual = std::max(u_residual, v_residual);
@@ -439,7 +460,7 @@ int main(int argc, char* argv[])
             double y_centered = y_coord - H;
 
             double u_num = u_D2(i_check, j);
-            double u_ana = power_law_analytical(y_centered, case_param.n_index, case_param.dp_dx, case_param.k_pl, H);
+            double u_ana = power_law_analytical(y_centered, case_param.n_index, case_param.dp_dx, effective_k, H);
 
             double error = u_num - u_ana;
             error_sum_sq += error * error;

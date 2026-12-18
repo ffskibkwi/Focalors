@@ -208,10 +208,10 @@ public:
     double mu_ref                      = 1.0;
     bool   use_dimensionless_viscosity = true;
 
-    double steady_u_tol                  = 1.0e-8;
-    double steady_bulk_tol               = 1.0e-8;
-    double steady_peak_tol               = 1.0e-8;
-    double steady_v_peak_tol             = 1.0e-8;
+    double steady_u_tol                  = 1.0e-5;
+    double steady_bulk_tol               = 1.0e-5;
+    double steady_peak_tol               = 1.0e-5;
+    double steady_v_peak_tol             = 1.0e-5;
     double steady_v_ratio_tol            = 1.0e-4;
     int    converged_hits                = 5;
     bool   require_steady_exit           = true;

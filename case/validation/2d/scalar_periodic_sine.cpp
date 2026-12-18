@@ -173,6 +173,8 @@ namespace
             IO::read_number(para_map, "diffusivity", diffusivity);
             IO::read_number(para_map, "adv_cfl", adv_cfl);
             IO::read_number(para_map, "diff_cfl", diff_cfl);
+            IO::read_bool(para_map, "use_accuracy_dt_limit", use_accuracy_dt_limit);
+            IO::read_number(para_map, "dt_accuracy_factor", dt_accuracy_factor);
             IO::read_string(para_map, "scheme", scheme_name);
 
             if (base_n < 8)
@@ -202,6 +204,8 @@ namespace
                 .record("diffusivity", diffusivity)
                 .record("adv_cfl", adv_cfl)
                 .record("diff_cfl", diff_cfl)
+                .record("use_accuracy_dt_limit", use_accuracy_dt_limit ? 1 : 0)
+                .record("dt_accuracy_factor", dt_accuracy_factor)
                 .record("scheme", scheme_name);
 
             return true;
@@ -213,9 +217,11 @@ namespace
         double               u0          = 1.0;
         double               v0          = 0.5;
         double               diffusivity = 1e-3;
-        double               adv_cfl     = 0.02;
-        double               diff_cfl    = 0.2;
-        std::string          scheme_name = "quick";
+        double               adv_cfl               = 0.02;
+        double               diff_cfl              = 0.2;
+        bool                 use_accuracy_dt_limit = true;
+        double               dt_accuracy_factor    = 0.05;
+        std::string          scheme_name           = "quick";
         DifferenceSchemeType scheme      = DifferenceSchemeType::Conv_QUICK_Diff_Center2nd;
     };
 } // namespace
@@ -268,7 +274,16 @@ int main(int argc, char* argv[])
                       (2.0 * case_param.diffusivity * (1.0 / (hx * hx) + 1.0 / (hy * hy)));
         }
 
-        const double dt_candidate = std::min(dt_adv, dt_diff);
+        double dt_acc = std::numeric_limits<double>::infinity();
+        if (case_param.use_accuracy_dt_limit && case_param.dt_accuracy_factor > 0.0)
+        {
+            // ScalarSolver2D uses 1st-order Forward Euler in time; scaling dt ~ h^2 ensures
+            // O(dt) temporal error does not pollute 2nd-order spatial convergence rates.
+            const double h_min = std::min(hx, hy);
+            dt_acc             = case_param.dt_accuracy_factor * h_min * h_min;
+        }
+
+        const double dt_candidate = std::min({dt_adv, dt_diff, dt_acc});
         const int    num_steps =
             std::max(1, static_cast<int>(std::ceil(case_param.final_time / std::max(dt_candidate, 1e-14))));
         const double dt = case_param.final_time / static_cast<double>(num_steps);

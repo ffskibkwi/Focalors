@@ -232,15 +232,23 @@ namespace
         return classical_hartmann_analytical(case_param, y_centered);
     }
 
-    double initial_corner_viscosity(const HartmannFlowValidation2DCase& case_param)
+    double effective_viscosity_scale(const PhysicsConfig& physics_cfg)
     {
+        if (!physics_cfg.use_dimensionless_viscosity)
+            return 1.0;
+        return 1.0 / std::max(physics_cfg.mu_ref * physics_cfg.Re, kSmall);
+    }
+
+    double initial_corner_viscosity(const HartmannFlowValidation2DCase& case_param, const PhysicsConfig& physics_cfg)
+    {
+        const double scale = effective_viscosity_scale(physics_cfg);
         if (case_param.model_type == 1)
-            return case_param.k_pl;
+            return case_param.k_pl * scale;
         if (case_param.model_type == 2)
-            return case_param.mu_0;
+            return case_param.mu_0 * scale;
         if (case_param.model_type == 3)
-            return case_param.casson_mu;
-        return 1.0 / std::max(case_param.Re, kSmall);
+            return case_param.casson_mu * scale;
+        return physics_cfg.nu;
     }
 
     TimeStepSelection select_time_step(const HartmannFlowValidation2DCase& case_param, const PhysicsConfig& physics_cfg)
@@ -250,9 +258,10 @@ namespace
             std::min(case_param.getLx() / std::max(case_param.nx, 1), case_param.getLy() / std::max(case_param.ny, 1));
 
         selection.convective_dt   = case_param.dt_factor * h_min;
+        const double eff_mu_max   = physics_cfg.mu_max * effective_viscosity_scale(physics_cfg);
         selection.viscosity_upper = (case_param.model_type == 0) ?
                                         physics_cfg.nu :
-                                        std::max(physics_cfg.mu_max, initial_corner_viscosity(case_param));
+                                        std::max(eff_mu_max, initial_corner_viscosity(case_param, physics_cfg));
 
         if (selection.viscosity_upper > 0.0)
         {
@@ -400,7 +409,7 @@ namespace
             state.mu_var->set_boundary_type(PDEBoundaryType::Neumann);
             state.tau_xy_var->set_boundary_type(PDEBoundaryType::Neumann);
 
-            const double mu_init = initial_corner_viscosity(case_param);
+            const double mu_init = initial_corner_viscosity(case_param, PhysicsConfig::Get());
             for (auto* domain : bundle.domains)
                 state.mu_var->field_map[domain]->clear(mu_init);
         }
@@ -591,14 +600,18 @@ namespace
         SteadyMetrics                metrics;
         const VelocityAmplitudeStats amplitudes = measure_velocity_amplitudes(u_var, v_var);
 
-        metrics.u_step_rel        = compute_velocity_residual(u_var, prev_u_map);
-        metrics.v_step_rel        = compute_velocity_residual(v_var, prev_v_map);
+        // Normalize step changes by dt so the steady criterion measures |du/dt|/|u|
+        // rather than shrinking artificially when dt ~ h^2 on refined meshes.
+        const double inv_dt = 1.0 / std::max(TimeAdvancingConfig::Get().dt, kSmall);
+
+        metrics.u_step_rel        = compute_velocity_residual(u_var, prev_u_map) * inv_dt;
+        metrics.v_step_rel        = compute_velocity_residual(v_var, prev_v_map) * inv_dt;
         metrics.u_bulk            = amplitudes.u_bulk;
-        metrics.u_bulk_change_rel = relative_change(amplitudes.u_bulk, history.prev_u_bulk);
+        metrics.u_bulk_change_rel = relative_change(amplitudes.u_bulk, history.prev_u_bulk) * inv_dt;
         metrics.u_max_abs         = amplitudes.u_max_abs;
-        metrics.u_max_change_rel  = relative_change(amplitudes.u_max_abs, history.prev_u_max_abs);
+        metrics.u_max_change_rel  = relative_change(amplitudes.u_max_abs, history.prev_u_max_abs) * inv_dt;
         metrics.v_max_abs         = amplitudes.v_max_abs;
-        metrics.v_max_change_rel  = relative_change(amplitudes.v_max_abs, history.prev_v_max_abs);
+        metrics.v_max_change_rel  = relative_change(amplitudes.v_max_abs, history.prev_v_max_abs) * inv_dt;
         metrics.v_to_u_ratio      = amplitudes.v_max_abs / std::max(amplitudes.u_max_abs, kSmall);
 
         metrics.indicator = std::max({metrics.u_step_rel / std::max(case_param.steady_u_tol, kSmall),
@@ -926,6 +939,7 @@ int main(int argc, char* argv[])
             .record("viscosity_upper_bound", dt_selection.viscosity_upper)
             .record("magnetic_factor_sq", dt_selection.magnetic_factor_sq)
             .record("pressure_drive_realization", std::string("equivalent_uniform_source_from_dpdx"))
+            .record("steady_criterion_mode", std::string("dt_normalized_rate"))
             .record("has_analytical_reference", case_param.hasHartmannAnalyticalReference() ? 1 : 0)
             .record("Ha_effective", case_param.getEffectiveHartmann());
 

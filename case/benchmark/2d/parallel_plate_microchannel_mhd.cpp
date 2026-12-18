@@ -98,14 +98,9 @@ int main(int argc, char* argv[])
     EnvironmentConfig& env_cfg    = EnvironmentConfig::Get();
     env_cfg.showCurrentStep       = false;
     env_cfg.showGmresRes          = false;
-    TimeAdvancingConfig& time_cfg = TimeAdvancingConfig::Get();
-    time_cfg.dt                   = case_param.dt_factor * std::min(hx, hy);
-    time_cfg.set_t_max(case_param.T_total);
-    PhysicsConfig& physics_cfg = PhysicsConfig::Get();
-    const bool     enable_mhd  = (std::abs(case_param.Ha) > 0.0);
-    const int      pv_output_step =
-        case_param.pv_output_step > 0 ? case_param.pv_output_step : std::max(1, time_cfg.num_iterations / 20);
-    const int converged_hits_n = std::max(case_param.converged_hits, 1);
+    PhysicsConfig& physics_cfg    = PhysicsConfig::Get();
+    const bool     enable_mhd     = (std::abs(case_param.Ha) > 0.0);
+    const int      converged_hits_n = std::max(case_param.converged_hits, 1);
 
     physics_cfg.set_Re(case_param.Re);
     physics_cfg.set_enable_mhd(enable_mhd);
@@ -128,6 +123,25 @@ int main(int argc, char* argv[])
         std::cout << "[Warn] This case is intended for power-law model_type=1. Running with current model_type="
                   << case_param.model_type << std::endl;
     }
+
+    const double viscosity_scale =
+        physics_cfg.use_dimensionless_viscosity ? (1.0 / std::max(physics_cfg.mu_ref * physics_cfg.Re, 1.0e-12)) : 1.0;
+    const double eff_mu_upper =
+        (case_param.model_type == 0) ? physics_cfg.nu : std::max(physics_cfg.mu_max, case_param.k_pl) * viscosity_scale;
+    const double h_min        = std::min(hx, hy);
+    const double dt_conv      = case_param.dt_factor * h_min;
+    const double dt_diff      = 0.20 * h_min * h_min / std::max(eff_mu_upper, 1.0e-12);
+    const double b_sq         = case_param.Bx * case_param.Bx + case_param.By * case_param.By + case_param.Bz * case_param.Bz;
+    const double dt_mhd       = (enable_mhd && b_sq > 0.0) ? (0.50 * case_param.Re / (case_param.Ha * case_param.Ha * b_sq)) :
+                                                             std::numeric_limits<double>::infinity();
+
+    TimeAdvancingConfig& time_cfg = TimeAdvancingConfig::Get();
+    time_cfg.dt                   = std::min({dt_conv, dt_diff, dt_mhd});
+    time_cfg.set_t_max(case_param.T_total);
+    if (time_cfg.num_iterations < 1)
+        time_cfg.set_num_iterations(1);
+    const int pv_output_step =
+        case_param.pv_output_step > 0 ? case_param.pv_output_step : std::max(1, time_cfg.num_iterations / 20);
 
     std::cout << "Parallel-plate microchannel MHD case" << std::endl;
     std::cout << "  Grid: nx=" << nx << ", ny=" << ny << std::endl;
@@ -184,15 +198,19 @@ int main(int argc, char* argv[])
     set_neumann(p, &d0, LocationType::YNegative, 0.0);
     set_neumann(p, &d0, LocationType::YPositive, 0.0);
 
-    // Pressure-driven inlet/outlet.
-    const double p_out = 0.0;
-    const double p_in  = -case_param.dp_dx * lx;
+    // Pressure-driven inlet/outlet: ConcatPoissonSolver2D reads Dirichlet values from p.buffer_map
+    // at ghost-cell centers, and projection pressure stores dt * p_phys.
+    const auto calc_proj_pressure = [&](double x, double) { return time_cfg.dt * (-case_param.dp_dx) * (lx - x); };
     set_neumann(u, &d0, LocationType::XNegative, 0.0);
     set_neumann(u, &d0, LocationType::XPositive, 0.0);
     set_dirichlet(v, &d0, LocationType::XNegative, 0.0);
     set_dirichlet(v, &d0, LocationType::XPositive, 0.0);
-    set_dirichlet(p, &d0, LocationType::XNegative, p_in);
-    set_dirichlet(p, &d0, LocationType::XPositive, p_out);
+    p.set_boundary_type(&d0, LocationType::XNegative, PDEBoundaryType::Dirichlet);
+    p.set_boundary_type(&d0, LocationType::XPositive, PDEBoundaryType::Dirichlet);
+    p.set_boundary_value(&d0, LocationType::XNegative, calc_proj_pressure);
+    p.set_boundary_value(&d0, LocationType::XPositive, calc_proj_pressure);
+    p.set_buffer_value(&d0, LocationType::XNegative, calc_proj_pressure);
+    p.set_buffer_value(&d0, LocationType::XPositive, calc_proj_pressure);
 
     if (enable_mhd)
     {
@@ -212,7 +230,7 @@ int main(int argc, char* argv[])
     u_d0.clear(0.0);
     v_d0.clear(0.0);
     p_d0.clear(0.0);
-    mu_d0.clear(case_param.k_pl);
+    mu_d0.clear(case_param.k_pl * viscosity_scale);
     txx_d0.clear(0.0);
     tyy_d0.clear(0.0);
     txy_d0.clear(0.0);
@@ -243,8 +261,9 @@ int main(int argc, char* argv[])
 
         if (step > 1)
         {
-            const double u_residual = compute_velocity_residual(u, prev_u_map);
-            const double v_residual = compute_velocity_residual(v, prev_v_map);
+            const double inv_dt     = 1.0 / std::max(time_cfg.dt, 1.0e-12);
+            const double u_residual = compute_velocity_residual(u, prev_u_map) * inv_dt;
+            const double v_residual = compute_velocity_residual(v, prev_v_map) * inv_dt;
             residual                = std::max(u_residual, v_residual);
 
             if (residual < case_param.convergence_tol)

@@ -18,9 +18,6 @@
 
 int main(int argc, char* argv[])
 {
-    // Geometry: Cross shape
-    Geometry3D geo;
-
     EnvironmentConfig& env_cfg = EnvironmentConfig::Get();
     env_cfg.showGmresRes       = true;
 
@@ -35,6 +32,10 @@ int main(int argc, char* argv[])
     std::vector<double> acc_ranks = {4, 8, 16, 32, 64};
     for (double rank : acc_ranks)
     {
+        // Construct Geometry3D per refinement level to avoid dangling pointers to destroyed A1
+        // and stale is_checked / is_prepared flags across iterations.
+        Geometry3D geo;
+
         int nx1 = rank;
         int ny1 = 2 * rank;
         int nz1 = 3 * rank;

@@ -243,22 +243,31 @@ int main(int argc, char* argv[])
     u.set_boundary_type(PDEBoundaryType::Dirichlet);
     u.set_boundary(calc_u);
     u.set_value(calc_u);
-    u.set_corner(calc_u);
-    u.set_buffer(calc_u);
 
     v.set_boundary_type(PDEBoundaryType::Dirichlet);
     v.set_boundary(calc_v);
     v.set_value(calc_v);
-    v.set_corner(calc_v);
-    v.set_buffer(calc_v);
 
     w.set_boundary_type(PDEBoundaryType::Dirichlet);
     w.set_boundary(calc_w);
     w.set_value(calc_w);
-    w.set_corner(calc_w);
-    w.set_buffer(calc_w);
 
     p.set_boundary_type(PDEBoundaryType::Neumann);
+    p.set_buffer([](double, double, double) { return 0.0; });
+
+    auto normalize_rhs = [&]() {
+        double avg_rhs = p_A1.sum() / static_cast<double>(p_A1.get_size_n());
+        p_A1 -= avg_rhs;
+    };
+
+    auto normalize_pressure = [&]() {
+        double sum_num = p_A1.sum(), sum_exact = 0.0;
+        for (int i = 0; i < p_A1.get_nx(); i++)
+            for (int j = 0; j < p_A1.get_ny(); j++)
+                for (int k = 0; k < p_A1.get_nz(); k++)
+                    sum_exact += calc_p((i + 0.5) * hx, (j + 0.5) * hy, (k + 0.5) * hz);
+        p_A1 -= (sum_num - sum_exact) / static_cast<double>(p_A1.get_size_n());
+    };
 
     ConcatPoissonSolver3D p_solver(&p);
     PhysicalPESolver3D    ppe_solver(&u, &v, &w, &p, &p_solver, rho);
@@ -266,8 +275,10 @@ int main(int argc, char* argv[])
     // The following pe solve validates that pe solver is correct.
 
     p.set_value(calc_laplacian_p);
+    normalize_rhs();
 
     p_solver.solve();
+    normalize_pressure();
 
     calc_error_centered("p_from_exact_rhs", p_A1, calc_p);
 
@@ -294,7 +305,9 @@ int main(int argc, char* argv[])
 
     calc_error_centered("rhs", p_A1, calc_laplacian_p);
 
+    normalize_rhs();
     p_solver.solve();
+    normalize_pressure();
 
     calc_error_centered("dudx", *ppe_solver.dudx_map[&A1], calc_dudx);
     calc_error_centered("dudy", *ppe_solver.dudy_map[&A1], calc_dudy);
@@ -307,6 +320,7 @@ int main(int argc, char* argv[])
     calc_error_centered("dwdz", *ppe_solver.dwdz_map[&A1], calc_dwdz);
 
     double error_laplacian_p = 0.0;
+    size_t lap_size          = 0;
     for (int i = 1; i < p_A1.get_nx() - 1; i++)
     {
         for (int j = 1; j < p_A1.get_ny() - 1; j++)
@@ -321,28 +335,13 @@ int main(int argc, char* argv[])
                                      (p_A1(i, j, k + 1) + p_A1(i, j, k - 1) - 2.0 * p_A1(i, j, k)) / hz / hz;
                 double diff = laplacian_p - calc_laplacian_p(x, y, z);
                 error_laplacian_p += diff * diff;
+                ++lap_size;
             }
         }
     }
-    error_laplacian_p = std::sqrt(error_laplacian_p / (p_A1.get_nx() - 1) / (p_A1.get_ny() - 1) / (p_A1.get_nz() - 1));
+    if (lap_size > 0)
+        error_laplacian_p = std::sqrt(error_laplacian_p / static_cast<double>(lap_size));
     std::cout << "error_laplacian_p = " << error_laplacian_p << std::endl;
 
-    double sum_num = 0.0, sum_exact = 0.0;
-    sum_num = p_A1.sum();
-    for (int i = 0; i < p_A1.get_nx(); i++)
-    {
-        for (int j = 0; j < p_A1.get_ny(); j++)
-        {
-            for (int k = 0; k < p_A1.get_nz(); k++)
-            {
-                double x = (i + 0.5) * hx;
-                double y = (j + 0.5) * hy;
-                double z = (k + 0.5) * hz;
-                sum_exact += calc_p(x, y, z);
-            }
-        }
-    }
-    double avg_diff = (sum_num - sum_exact) / p_A1.get_size_n();
-    p_A1 -= avg_diff;
     calc_error_centered("p_from_sol_rhs", p_A1, calc_p);
 }

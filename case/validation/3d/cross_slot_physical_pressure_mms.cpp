@@ -360,47 +360,32 @@ namespace
         }
     }
 
-    void fill_exact_base_corner_maps(Variable3D& u, Variable3D& v, Variable3D& w)
+    void poison_velocity_buffers_and_corners(Variable3D& u, Variable3D& v, Variable3D& w, double sentinel)
     {
         for (auto* domain : u.geometry->domains)
         {
-            const double ox = domain->get_offset_x();
-            const double oy = domain->get_offset_y();
-            const double oz = domain->get_offset_z();
-            const double hx = domain->get_hx();
-            const double hy = domain->get_hy();
-            const double hz = domain->get_hz();
-            const int    nx = domain->get_nx();
-            const int    ny = domain->get_ny();
-            const int    nz = domain->get_nz();
+            const int nx = domain->get_nx();
+            const int ny = domain->get_ny();
+            const int nz = domain->get_nz();
 
-            const double x_pos = ox + static_cast<double>(nx) * hx;
-            const double y_pos = oy + static_cast<double>(ny) * hy;
-            const double z_pos = oz + static_cast<double>(nz) * hz;
-            const double x_neg = ox - 0.5 * hx;
-            const double y_neg = oy - 0.5 * hy;
-            const double z_neg = oz - 0.5 * hz;
-
-            for (int j = 0; j < ny; ++j)
+            for (LocationType loc : {LocationType::XNegative,
+                                     LocationType::XPositive,
+                                     LocationType::YNegative,
+                                     LocationType::YPositive,
+                                     LocationType::ZNegative,
+                                     LocationType::ZPositive})
             {
-                const double y = oy + (static_cast<double>(j) + 0.5) * hy;
-                u.corner_y_map[domain][j] = exact_u(x_pos, y, z_neg);
-                w.corner_y_map[domain][j] = exact_w(x_neg, y, z_pos);
+                u.buffer_map[domain][loc]->clear(sentinel);
+                v.buffer_map[domain][loc]->clear(sentinel);
+                w.buffer_map[domain][loc]->clear(sentinel);
             }
 
-            for (int k = 0; k < nz; ++k)
-            {
-                const double z = oz + (static_cast<double>(k) + 0.5) * hz;
-                u.corner_z_map[domain][k] = exact_u(x_pos, y_neg, z);
-                v.corner_z_map[domain][k] = exact_v(x_neg, y_pos, z);
-            }
-
-            for (int i = 0; i < nx; ++i)
-            {
-                const double x = ox + (static_cast<double>(i) + 0.5) * hx;
-                v.corner_x_map[domain][i] = exact_v(x, y_pos, z_neg);
-                w.corner_x_map[domain][i] = exact_w(x, y_neg, z_pos);
-            }
+            std::fill(u.corner_y_map[domain], u.corner_y_map[domain] + ny, sentinel);
+            std::fill(u.corner_z_map[domain], u.corner_z_map[domain] + nz, sentinel);
+            std::fill(v.corner_x_map[domain], v.corner_x_map[domain] + nx, sentinel);
+            std::fill(v.corner_z_map[domain], v.corner_z_map[domain] + nz, sentinel);
+            std::fill(w.corner_x_map[domain], w.corner_x_map[domain] + nx, sentinel);
+            std::fill(w.corner_y_map[domain], w.corner_y_map[domain] + ny, sentinel);
         }
     }
 
@@ -518,11 +503,15 @@ int main(int argc, char* argv[])
     Domain3DUniform A3(rank, rank, rank, 1.0, 1.0, 1.0, "A3");
     Domain3DUniform A4(rank, rank, rank, 1.0, 1.0, 1.0, "A4");
     Domain3DUniform A5(rank, rank, rank, 1.0, 1.0, 1.0, "A5");
+    Domain3DUniform A6(rank, rank, rank, 1.0, 1.0, 1.0, "A6");
+    Domain3DUniform A7(rank, rank, rank, 1.0, 1.0, 1.0, "A7");
 
     geo.connect(&A2, LocationType::XNegative, &A1);
     geo.connect(&A2, LocationType::XPositive, &A3);
     geo.connect(&A2, LocationType::YNegative, &A4);
     geo.connect(&A2, LocationType::YPositive, &A5);
+    geo.connect(&A2, LocationType::ZNegative, &A6);
+    geo.connect(&A2, LocationType::ZPositive, &A7);
     geo.axis(&A2, LocationType::XNegative);
     geo.axis(&A2, LocationType::YNegative);
     geo.axis(&A2, LocationType::ZNegative);
@@ -536,54 +525,60 @@ int main(int argc, char* argv[])
     w.set_geometry(geo);
     p.set_geometry(geo);
 
-    field3 u_A1, u_A2, u_A3, u_A4, u_A5;
-    field3 v_A1, v_A2, v_A3, v_A4, v_A5;
-    field3 w_A1, w_A2, w_A3, w_A4, w_A5;
-    field3 p_A1, p_A2, p_A3, p_A4, p_A5;
+    field3 u_A1, u_A2, u_A3, u_A4, u_A5, u_A6, u_A7;
+    field3 v_A1, v_A2, v_A3, v_A4, v_A5, v_A6, v_A7;
+    field3 w_A1, w_A2, w_A3, w_A4, w_A5, w_A6, w_A7;
+    field3 p_A1, p_A2, p_A3, p_A4, p_A5, p_A6, p_A7;
 
     u.set_x_face_center_field(&A1, u_A1);
     u.set_x_face_center_field(&A2, u_A2);
     u.set_x_face_center_field(&A3, u_A3);
     u.set_x_face_center_field(&A4, u_A4);
     u.set_x_face_center_field(&A5, u_A5);
+    u.set_x_face_center_field(&A6, u_A6);
+    u.set_x_face_center_field(&A7, u_A7);
 
     v.set_y_face_center_field(&A1, v_A1);
     v.set_y_face_center_field(&A2, v_A2);
     v.set_y_face_center_field(&A3, v_A3);
     v.set_y_face_center_field(&A4, v_A4);
     v.set_y_face_center_field(&A5, v_A5);
+    v.set_y_face_center_field(&A6, v_A6);
+    v.set_y_face_center_field(&A7, v_A7);
 
     w.set_z_face_center_field(&A1, w_A1);
     w.set_z_face_center_field(&A2, w_A2);
     w.set_z_face_center_field(&A3, w_A3);
     w.set_z_face_center_field(&A4, w_A4);
     w.set_z_face_center_field(&A5, w_A5);
+    w.set_z_face_center_field(&A6, w_A6);
+    w.set_z_face_center_field(&A7, w_A7);
 
     p.set_center_field(&A1, p_A1);
     p.set_center_field(&A2, p_A2);
     p.set_center_field(&A3, p_A3);
     p.set_center_field(&A4, p_A4);
     p.set_center_field(&A5, p_A5);
+    p.set_center_field(&A6, p_A6);
+    p.set_center_field(&A7, p_A7);
 
-    const std::vector<Domain3DUniform*> domains = {&A1, &A2, &A3, &A4, &A5};
+    const std::vector<Domain3DUniform*> domains = {&A1, &A2, &A3, &A4, &A5, &A6, &A7};
 
     u.set_boundary_type(PDEBoundaryType::Dirichlet);
     u.set_boundary(exact_u);
-    u.set_buffer(exact_u);
 
     v.set_boundary_type(PDEBoundaryType::Dirichlet);
     v.set_boundary(exact_v);
-    v.set_buffer(exact_v);
 
     w.set_boundary_type(PDEBoundaryType::Dirichlet);
     w.set_boundary(exact_w);
-    w.set_buffer(exact_w);
 
     p.set_boundary_type(PDEBoundaryType::Dirichlet);
     p.set_buffer(exact_p);
 
     fill_exact_velocity_fields(u, v, w);
-    fill_exact_base_corner_maps(u, v, w);
+    // Poison all velocity buffers and base corner arrays so any missed face/edge update fails loudly.
+    poison_velocity_buffers_and_corners(u, v, w, 1234.5);
 
     for (auto* domain : domains)
         p.field_map[domain]->clear(0.0);
@@ -598,6 +593,7 @@ int main(int argc, char* argv[])
     const XPositiveFaceSnapshot a2_xpos_after_nondiag = capture_xpos_face_snapshot(u, v, w, &A2);
     ppe_solver.diag_shared_boundary_update();
     const PositiveEdgeSnapshot a1_after_diag = capture_positive_edge_snapshot(ppe_solver, &A1);
+    const PositiveEdgeSnapshot a4_after_diag = capture_positive_edge_snapshot(ppe_solver, &A4);
     ppe_solver.calc_rhs();
 
     const ErrorStats   rhs_error = accumulate_constant_error(p.field_map, exact_rhs());
@@ -629,6 +625,7 @@ int main(int argc, char* argv[])
 
     const PositiveEdgeSnapshot a3_phys_expected = exact_positive_edge_snapshot(&A3);
     const PositiveEdgeSnapshot a1_diag_expected = exact_positive_edge_snapshot(&A1);
+    const PositiveEdgeSnapshot a4_diag_expected = exact_positive_edge_snapshot(&A4);
 
     const double a2_u_xpos_expected = exact_u_xpos_buffer_00(&A2);
     const double a2_v_xpos_expected = exact_v_xpos_buffer_00(&A2);
@@ -647,6 +644,10 @@ int main(int argc, char* argv[])
 
     const double a1_u_xy_diff = a1_after_diag.u_xy - a1_diag_expected.u_xy;
     const double a1_v_xy_diff = a1_after_diag.v_xy - a1_diag_expected.v_xy;
+    const double a1_u_xz_diff = a1_after_diag.u_xz - a1_diag_expected.u_xz;
+    const double a1_w_xz_diff = a1_after_diag.w_xz - a1_diag_expected.w_xz;
+    const double a4_v_yz_diff = a4_after_diag.v_yz - a4_diag_expected.v_yz;
+    const double a4_w_yz_diff = a4_after_diag.w_yz - a4_diag_expected.w_yz;
 
     std::cout << std::setprecision(16);
     std::cout << "ppe_rhs_error: l2 = " << rhs_error.l2 << ", linf = " << rhs_error.linf << std::endl;
@@ -708,18 +709,24 @@ int main(int argc, char* argv[])
               << "w = " << a2_xpos_after_nondiag.w << ", w_expected = " << a2_w_xpos_expected
               << ", w_diff = " << a2_w_xpos_diff << std::endl;
 
-    std::cout << "A1_xy_edge_after_diag: "
-              << "u_xy = " << a1_after_diag.u_xy << ", u_xy_expected = " << a1_diag_expected.u_xy
-              << ", u_xy_diff = " << a1_u_xy_diff << ", "
-              << "v_xy = " << a1_after_diag.v_xy << ", v_xy_expected = " << a1_diag_expected.v_xy
-              << ", v_xy_diff = " << a1_v_xy_diff << std::endl;
+    std::cout << "A1_xy_xz_edges_after_diag: "
+              << "u_xy_diff = " << a1_u_xy_diff << ", v_xy_diff = " << a1_v_xy_diff
+              << ", u_xz_diff = " << a1_u_xz_diff << ", w_xz_diff = " << a1_w_xz_diff << std::endl;
+    std::cout << "A4_yz_edge_after_diag: "
+              << "v_yz_diff = " << a4_v_yz_diff << ", w_yz_diff = " << a4_w_yz_diff << std::endl;
 
     const double tol   = 1.0e-12;
     const double p_tol = 1.0e-9;
-    const bool   pass  = rhs_error.linf < tol && dudx_error.linf < tol && dudy_error.linf < tol &&
-                       dudz_error.linf < tol && dvdx_error.linf < tol && dvdy_error.linf < tol &&
-                       dvdz_error.linf < tol && dwdx_error.linf < tol && dwdy_error.linf < tol &&
-                       dwdz_error.linf < tol && p_error.linf < p_tol;
+    const bool   snapshot_pass =
+        std::abs(a3_u_xy_diff) < tol && std::abs(a3_v_xy_diff) < tol && std::abs(a3_u_xz_diff) < tol &&
+        std::abs(a3_w_xz_diff) < tol && std::abs(a3_v_yz_diff) < tol && std::abs(a3_w_yz_diff) < tol &&
+        std::abs(a2_u_xpos_diff) < tol && std::abs(a2_v_xpos_diff) < tol && std::abs(a2_w_xpos_diff) < tol &&
+        std::abs(a1_u_xy_diff) < tol && std::abs(a1_v_xy_diff) < tol && std::abs(a1_u_xz_diff) < tol &&
+        std::abs(a1_w_xz_diff) < tol && std::abs(a4_v_yz_diff) < tol && std::abs(a4_w_yz_diff) < tol;
+    const bool pass = rhs_error.linf < tol && dudx_error.linf < tol && dudy_error.linf < tol &&
+                      dudz_error.linf < tol && dvdx_error.linf < tol && dvdy_error.linf < tol &&
+                      dvdz_error.linf < tol && dwdx_error.linf < tol && dwdy_error.linf < tol &&
+                      dwdz_error.linf < tol && p_error.linf < p_tol && snapshot_pass;
 
     return pass ? 0 : 1;
 }

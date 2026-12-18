@@ -23,19 +23,20 @@ int main(int argc, char* argv[])
     for (double rank : acc_ranks)
     {
         int    m1 = rank, m3 = rank * 2, m5 = rank, m6 = rank * 3, m8 = rank;     // x
-        int    n1 = rank, n2 = 2 * rank, n4 = 4 * rank, n7 = rank * 3, n9 = rank; // y
-        int    l1 = rank;
+        int    n1 = rank, n2 = 2 * rank, n4 = 4 * rank, n7 = rank * 3, n9 = rank; // z (vertical in X-Z plane)
+        int    l1 = rank;                                                         // y (uniform span)
         double H  = 1.0 / rank;
 
-        Domain3DUniform T1(m1, n1, l1, "T1");
-        Domain3DUniform T2(m1, n2, l1, "T2");
-        Domain3DUniform T3(m3, n2, l1, "T3");
-        Domain3DUniform T4(m3, n4, l1, "T4");
-        Domain3DUniform T5(m5, n2, l1, "T5");
-        Domain3DUniform T6(m6, n2, l1, "T6");
-        Domain3DUniform T7(m6, n7, l1, "T7");
-        Domain3DUniform T8(m8, n2, l1, "T8");
-        Domain3DUniform T9(m8, n9, l1, "T9");
+        // ZPositive/ZNegative connections share (nx, ny) and vary nz, while XPositive connections share (ny, nz).
+        Domain3DUniform T1(m1, l1, n1, "T1");
+        Domain3DUniform T2(m1, l1, n2, "T2");
+        Domain3DUniform T3(m3, l1, n2, "T3");
+        Domain3DUniform T4(m3, l1, n4, "T4");
+        Domain3DUniform T5(m5, l1, n2, "T5");
+        Domain3DUniform T6(m6, l1, n2, "T6");
+        Domain3DUniform T7(m6, l1, n7, "T7");
+        Domain3DUniform T8(m8, l1, n2, "T8");
+        Domain3DUniform T9(m8, l1, n9, "T9");
 
         Geometry3D geo;
         geo.connect(&T1, LocationType::ZPositive, &T2);

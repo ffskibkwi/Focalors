@@ -53,16 +53,18 @@ int main(int argc, char* argv[])
     Domain3DUniform A1(rank, rank, rank, lx, ly, lz, "A1");
     Domain3DUniform A3(rank, rank, rank, lx, ly, lz, "A3");
     Domain3DUniform A4(rank, rank, rank, lx, ly, lz, "A4");
+    Domain3DUniform A5(rank, rank, rank, lx, ly, lz, "A5");
 
     geo.connect(&A2, LocationType::XNegative, &A1);
     geo.connect(&A2, LocationType::XPositive, &A3);
     geo.connect(&A2, LocationType::YNegative, &A4);
+    geo.connect(&A2, LocationType::ZPositive, &A5);
 
     geo.axis(&A1, LocationType::XNegative);
     geo.axis(&A1, LocationType::YNegative);
     geo.axis(&A1, LocationType::ZNegative);
 
-    std::vector<Domain3DUniform*> domains = {&A1, &A2, &A3, &A4};
+    std::vector<Domain3DUniform*> domains = {&A1, &A2, &A3, &A4, &A5};
 
     Variable3D u("u"), v("v"), w("w"), p("p");
     u.set_geometry(geo);
@@ -70,30 +72,34 @@ int main(int argc, char* argv[])
     w.set_geometry(geo);
     p.set_geometry(geo);
 
-    field3 u_A1, u_A2, u_A3, u_A4;
-    field3 v_A1, v_A2, v_A3, v_A4;
-    field3 w_A1, w_A2, w_A3, w_A4;
-    field3 p_A1, p_A2, p_A3, p_A4;
+    field3 u_A1, u_A2, u_A3, u_A4, u_A5;
+    field3 v_A1, v_A2, v_A3, v_A4, v_A5;
+    field3 w_A1, w_A2, w_A3, w_A4, w_A5;
+    field3 p_A1, p_A2, p_A3, p_A4, p_A5;
 
     u.set_x_face_center_field(&A1, u_A1);
     u.set_x_face_center_field(&A2, u_A2);
     u.set_x_face_center_field(&A3, u_A3);
     u.set_x_face_center_field(&A4, u_A4);
+    u.set_x_face_center_field(&A5, u_A5);
 
     v.set_y_face_center_field(&A1, v_A1);
     v.set_y_face_center_field(&A2, v_A2);
     v.set_y_face_center_field(&A3, v_A3);
     v.set_y_face_center_field(&A4, v_A4);
+    v.set_y_face_center_field(&A5, v_A5);
 
     w.set_z_face_center_field(&A1, w_A1);
     w.set_z_face_center_field(&A2, w_A2);
     w.set_z_face_center_field(&A3, w_A3);
     w.set_z_face_center_field(&A4, w_A4);
+    w.set_z_face_center_field(&A5, w_A5);
 
     p.set_center_field(&A1, p_A1);
     p.set_center_field(&A2, p_A2);
     p.set_center_field(&A3, p_A3);
     p.set_center_field(&A4, p_A4);
+    p.set_center_field(&A5, p_A5);
 
     const double kx    = pi;
     const double ky    = pi;
@@ -282,23 +288,19 @@ int main(int argc, char* argv[])
             *p.field_map.at(domain) -= avg_rhs;
     };
 
+    // Do not pre-fill velocity buffers or corners with exact analytical values;
+    // PhysicalPESolver3D must reconstruct all ghost faces and shared edges itself.
     u.set_boundary_type(PDEBoundaryType::Dirichlet);
     u.set_boundary(calc_u);
     u.set_value(calc_u);
-    u.set_corner(calc_u);
-    u.set_buffer(calc_u);
 
     v.set_boundary_type(PDEBoundaryType::Dirichlet);
     v.set_boundary(calc_v);
     v.set_value(calc_v);
-    v.set_corner(calc_v);
-    v.set_buffer(calc_v);
 
     w.set_boundary_type(PDEBoundaryType::Dirichlet);
     w.set_boundary(calc_w);
     w.set_value(calc_w);
-    w.set_corner(calc_w);
-    w.set_buffer(calc_w);
 
     p.set_boundary_type(PDEBoundaryType::Neumann);
     p.set_buffer([](double, double, double) { return 0.0; });

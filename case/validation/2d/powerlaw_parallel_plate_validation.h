@@ -177,7 +177,7 @@ public:
     double mu_max  = -1.0;
 
     double dt_factor        = 0.25;
-    int    steady_max_steps = 12000;
+    int    steady_max_steps = 250000;
     int    corr_iter        = 2;
     int    pv_output_step   = 0;
 
@@ -185,10 +185,10 @@ public:
     double gmres_tol      = 1.0e-7;
     int    gmres_max_iter = 1000;
 
-    double steady_u_tol                  = 1.0e-7;
-    double steady_bulk_tol               = 1.0e-7;
-    double steady_peak_tol               = 1.0e-7;
-    double steady_v_peak_tol             = 1.0e-7;
+    double steady_u_tol                  = 1.0e-5;
+    double steady_bulk_tol               = 1.0e-5;
+    double steady_peak_tol               = 1.0e-5;
+    double steady_v_peak_tol             = 1.0e-5;
     double steady_v_ratio_tol            = 5.0e-3;
     int    converged_hits                = 10;
     bool   require_steady_exit           = true;

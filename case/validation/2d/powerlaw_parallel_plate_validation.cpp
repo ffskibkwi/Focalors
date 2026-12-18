@@ -540,14 +540,18 @@ namespace
         SteadyMetrics                metrics;
         const VelocityAmplitudeStats amplitudes = measure_velocity_amplitudes(u_var, v_var);
 
-        metrics.u_step_rel        = compute_velocity_residual(u_var, prev_u_map);
-        metrics.v_step_rel        = compute_velocity_residual(v_var, prev_v_map);
+        // Normalize step changes by dt so the steady criterion measures |du/dt|/|u|
+        // rather than stopping early when dt ~ h^2 shrinks on refined grids.
+        const double inv_dt = 1.0 / std::max(TimeAdvancingConfig::Get().dt, kSmall);
+
+        metrics.u_step_rel        = compute_velocity_residual(u_var, prev_u_map) * inv_dt;
+        metrics.v_step_rel        = compute_velocity_residual(v_var, prev_v_map) * inv_dt;
         metrics.u_bulk            = amplitudes.u_bulk;
-        metrics.u_bulk_change_rel = relative_change(amplitudes.u_bulk, history.prev_u_bulk);
+        metrics.u_bulk_change_rel = relative_change(amplitudes.u_bulk, history.prev_u_bulk) * inv_dt;
         metrics.u_max_abs         = amplitudes.u_max_abs;
-        metrics.u_max_change_rel  = relative_change(amplitudes.u_max_abs, history.prev_u_max_abs);
+        metrics.u_max_change_rel  = relative_change(amplitudes.u_max_abs, history.prev_u_max_abs) * inv_dt;
         metrics.v_max_abs         = amplitudes.v_max_abs;
-        metrics.v_max_change_rel  = relative_change(amplitudes.v_max_abs, history.prev_v_max_abs);
+        metrics.v_max_change_rel  = relative_change(amplitudes.v_max_abs, history.prev_v_max_abs) * inv_dt;
         metrics.v_to_u_ratio      = amplitudes.v_max_abs / std::max(amplitudes.u_max_abs, kSmall);
 
         metrics.indicator = std::max({metrics.u_step_rel / std::max(case_param.steady_u_tol, kSmall),
@@ -821,7 +825,8 @@ int main(int argc, char* argv[])
             .record("dt_diffusion_limit", dt_selection.diffusion_dt_limit)
             .record("dt_accuracy_limit", dt_selection.accuracy_dt_limit)
             .record("viscosity_upper_bound", dt_selection.viscosity_upper)
-            .record("pressure_drive_realization", std::string("uniform_body_force_from_dpdx"));
+            .record("pressure_drive_realization", std::string("uniform_body_force_from_dpdx"))
+            .record("steady_criterion_mode", std::string("dt_normalized_rate"));
 
         DomainBundle bundle = build_domains(case_param);
         SolverState  state(bundle.geometry);

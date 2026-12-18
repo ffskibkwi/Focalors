@@ -156,8 +156,7 @@ public:
     double gamma_ref                   = 1.0;
 
     // Analytical Solution Parameters
-    double dp_dx =
-        -12.0; // Default pressure gradient for Newtonian channel flow with U_max=1.5, mu=1, H=0.5 -> dp/dx =
-               // -2*mu*U_max/H^2 * ? Actually for Poiseuille u(y) = 1/(2mu) (-dp/dx) (H^2 - y^2). If U_avg=1, H=0.5.
-               // U_max = 1.5. 1.5 = 1/(2*1) * (-dp/dx) * 0.25 => 1.5 = (-dp/dx) * 0.125 => -dp/dx = 12.
+    // Default dp_dx chosen so dimensionless power-law centerline speed u_max ~ O(1)
+    // and wall shear rate stays inside the unclamped [mu_min_pl, mu_max_pl] window.
+    double dp_dx = -0.14;
 };

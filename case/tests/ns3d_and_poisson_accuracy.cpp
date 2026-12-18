@@ -1304,6 +1304,74 @@ namespace
         check_le("S6b: PhysicalPE3D Y-Z domain-order inv (D corner)", std::abs(rhsD8_fwd - rhsD8_rev), 1.0e-12);
         check_le("S6b: PhysicalPE3D Y-Z domain-order inv (R corner)", std::abs(rhsR8_fwd - rhsR8_rev), 1.0e-12);
     }
+
+    // -------------------------------------------------------------------------
+    // Slice 7: Variable3D::set_corner() must include domain offsets (offset_x/y/z)
+    //          when evaluating corner_x_map / corner_y_map / corner_z_map.
+    // -------------------------------------------------------------------------
+    void run_slice_7_variable3d_set_corner_offset()
+    {
+        std::cout << "\n=== Slice 7: Variable3D::set_corner() Non-Zero Domain Offsets ===" << std::endl;
+
+        const int    nx = 4, ny = 5, nz = 6;
+        const double hx = 0.25, hy = 0.2, hz = 0.5;
+
+        Geometry3D      geo;
+        Domain3DUniform D(nx, ny, nz, nx * hx, ny * hy, nz * hz, "D");
+        geo.add_domain(&D);
+        geo.axis(&D, LocationType::XNegative);
+        geo.axis(&D, LocationType::YNegative);
+        geo.axis(&D, LocationType::ZNegative);
+        geo.global_move_x(1.5);
+        geo.global_move_y(-2.25);
+        geo.global_move_z(3.75);
+
+        Variable3D u("u"), v("v"), w("w");
+        u.set_geometry(geo);
+        v.set_geometry(geo);
+        w.set_geometry(geo);
+        field3 uD, vD, wD;
+        u.set_x_face_center_field(&D, uD);
+        v.set_y_face_center_field(&D, vD);
+        w.set_z_face_center_field(&D, wD);
+
+        auto linear_fn = [](double x, double y, double z) { return 2.3 * x - 1.7 * y + 0.9 * z + 0.4; };
+        u.set_corner(linear_fn);
+        v.set_corner(linear_fn);
+        w.set_corner(linear_fn);
+
+        const double ox = D.get_offset_x();
+        const double oy = D.get_offset_y();
+        const double oz = D.get_offset_z();
+
+        double max_u_err = 0.0;
+        for (int j = 0; j < ny; ++j)
+            max_u_err = std::max(
+                max_u_err, std::abs(u.corner_y_map[&D][j] - linear_fn(ox + nx * hx, oy + (j + 0.5) * hy, oz - 0.5 * hz)));
+        for (int k = 0; k < nz; ++k)
+            max_u_err = std::max(
+                max_u_err, std::abs(u.corner_z_map[&D][k] - linear_fn(ox + nx * hx, oy - 0.5 * hy, oz + (k + 0.5) * hz)));
+
+        double max_v_err = 0.0;
+        for (int i = 0; i < nx; ++i)
+            max_v_err = std::max(
+                max_v_err, std::abs(v.corner_x_map[&D][i] - linear_fn(ox + (i + 0.5) * hx, oy + ny * hy, oz - 0.5 * hz)));
+        for (int k = 0; k < nz; ++k)
+            max_v_err = std::max(
+                max_v_err, std::abs(v.corner_z_map[&D][k] - linear_fn(ox - 0.5 * hx, oy + ny * hy, oz + (k + 0.5) * hz)));
+
+        double max_w_err = 0.0;
+        for (int i = 0; i < nx; ++i)
+            max_w_err = std::max(
+                max_w_err, std::abs(w.corner_x_map[&D][i] - linear_fn(ox + (i + 0.5) * hx, oy - 0.5 * hy, oz + nz * hz)));
+        for (int j = 0; j < ny; ++j)
+            max_w_err = std::max(
+                max_w_err, std::abs(w.corner_y_map[&D][j] - linear_fn(ox - 0.5 * hx, oy + (j + 0.5) * hy, oz + nz * hz)));
+
+        check_le("S7: Variable3D::set_corner XFace offset accuracy", max_u_err, 1.0e-12);
+        check_le("S7: Variable3D::set_corner YFace offset accuracy", max_v_err, 1.0e-12);
+        check_le("S7: Variable3D::set_corner ZFace offset accuracy", max_w_err, 1.0e-12);
+    }
 } // namespace
 
 int main()
@@ -1318,6 +1386,7 @@ int main()
     run_slice_4_ns3d_phys_order_and_outer_edges();
     run_slice_5_ns3d_corr_iter_2();
     run_slice_6_physical_pe3d_yz_diag();
+    run_slice_7_variable3d_set_corner_offset();
 
     std::cout << "\n============================================================" << std::endl;
     std::cout << "Summary: " << (g_total_checks - g_failed_checks) << "/" << g_total_checks << " checks "
