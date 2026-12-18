@@ -190,16 +190,24 @@ void MHDModule2D::solveElectricPotential()
         double* u_xpos_buffer    = m_uVar->buffer_map[domain][LocationType::XPositive];
         double* u_yneg_buffer    = m_uVar->buffer_map[domain][LocationType::YNegative];
         double* u_ypos_buffer    = m_uVar->buffer_map[domain][LocationType::YPositive];
-        double  xpos_yneg_corner = m_vVar->xpos_yneg_corner_map[domain];
-        double  xneg_ypos_corner = m_uVar->xneg_ypos_corner_map[domain];
+        double       xpos_yneg_corner = m_uVar->xpos_yneg_corner_map[domain];
+        double       xneg_ypos_corner = m_vVar->xneg_ypos_corner_map[domain];
+        const double u_xpos_ypos_corner =
+            resolve_u_xpos_ypos_corner(domain, m_uVar, m_adjacency, m_uFieldMap, m_uVar->buffer_map);
+        const double v_xpos_ypos_corner =
+            resolve_v_xpos_ypos_corner(domain, m_vVar, m_adjacency, m_vFieldMap, m_vVar->buffer_map);
 
-        // Helper to get u at (i, j) handling boundaries
+        // Helper to get u at (i, j) handling boundaries safely (including (nx, ny))
         auto get_u = [&](int i, int j) -> double {
+            if (i == nx && j == ny)
+                return u_xpos_ypos_corner;
             return get_u_with_boundary(
                 i, j, nx, ny, u, u_xneg_buffer, u_xpos_buffer, u_yneg_buffer, u_ypos_buffer, xpos_yneg_corner);
         };
-        // Helper to get v at (i, j) handling boundaries
+        // Helper to get v at (i, j) handling boundaries safely (including (nx, ny))
         auto get_v = [&](int i, int j) -> double {
+            if (i == nx && j == ny)
+                return v_xpos_ypos_corner;
             return get_v_with_boundary(
                 i, j, nx, ny, v, v_xneg_buffer, v_xpos_buffer, v_yneg_buffer, v_ypos_buffer, xneg_ypos_corner);
         };
@@ -269,14 +277,22 @@ void MHDModule2D::updateCurrentDensity()
         double* v_xpos_buffer    = m_vVar->buffer_map[domain][LocationType::XPositive];
         double* v_yneg_buffer    = m_vVar->buffer_map[domain][LocationType::YNegative];
         double* v_ypos_buffer    = m_vVar->buffer_map[domain][LocationType::YPositive];
-        double  xpos_yneg_corner = m_vVar->xpos_yneg_corner_map[domain];
-        double  xneg_ypos_corner = m_uVar->xneg_ypos_corner_map[domain];
+        double       xpos_yneg_corner = m_uVar->xpos_yneg_corner_map[domain];
+        double       xneg_ypos_corner = m_vVar->xneg_ypos_corner_map[domain];
+        const double u_xpos_ypos_corner =
+            resolve_u_xpos_ypos_corner(domain, m_uVar, m_adjacency, m_uFieldMap, m_uVar->buffer_map);
+        const double v_xpos_ypos_corner =
+            resolve_v_xpos_ypos_corner(domain, m_vVar, m_adjacency, m_vFieldMap, m_vVar->buffer_map);
 
         auto get_u = [&](int i_idx, int j_idx) -> double {
+            if (i_idx == nx && j_idx == ny)
+                return u_xpos_ypos_corner;
             return get_u_with_boundary(
                 i_idx, j_idx, nx, ny, u, u_xneg_buffer, u_xpos_buffer, u_yneg_buffer, u_ypos_buffer, xpos_yneg_corner);
         };
         auto get_v = [&](int i_idx, int j_idx) -> double {
+            if (i_idx == nx && j_idx == ny)
+                return v_xpos_ypos_corner;
             return get_v_with_boundary(
                 i_idx, j_idx, nx, ny, v, v_xneg_buffer, v_xpos_buffer, v_yneg_buffer, v_ypos_buffer, xneg_ypos_corner);
         };
@@ -472,8 +488,12 @@ void MHDModule2D::buffer_update_j()
         double* v_xpos_buffer    = m_vVar->buffer_map[domain][LocationType::XPositive];
         double* v_yneg_buffer    = m_vVar->buffer_map[domain][LocationType::YNegative];
         double* v_ypos_buffer    = m_vVar->buffer_map[domain][LocationType::YPositive];
-        double  xpos_yneg_corner = m_vVar->xpos_yneg_corner_map[domain];
-        double  xneg_ypos_corner = m_uVar->xneg_ypos_corner_map[domain];
+        double       xpos_yneg_corner = m_uVar->xpos_yneg_corner_map[domain];
+        double       xneg_ypos_corner = m_vVar->xneg_ypos_corner_map[domain];
+        const double u_xpos_ypos_corner =
+            resolve_u_xpos_ypos_corner(domain, m_uVar, m_adjacency, m_uFieldMap, m_uVar->buffer_map);
+        const double v_xpos_ypos_corner =
+            resolve_v_xpos_ypos_corner(domain, m_vVar, m_adjacency, m_vFieldMap, m_vVar->buffer_map);
 
         auto& u_type_map   = m_uVar->boundary_type_map[domain];
         auto& v_type_map   = m_vVar->boundary_type_map[domain];
@@ -483,10 +503,14 @@ void MHDModule2D::buffer_update_j()
         double* phi_ypos_buffer = m_phiVar->buffer_map[domain][LocationType::YPositive];
 
         auto get_u = [&](int i_idx, int j_idx) -> double {
+            if (i_idx == nx && j_idx == ny)
+                return u_xpos_ypos_corner;
             return get_u_with_boundary(
                 i_idx, j_idx, nx, ny, u, u_xneg_buffer, u_xpos_buffer, u_yneg_buffer, u_ypos_buffer, xpos_yneg_corner);
         };
         auto get_v = [&](int i_idx, int j_idx) -> double {
+            if (i_idx == nx && j_idx == ny)
+                return v_xpos_ypos_corner;
             return get_v_with_boundary(
                 i_idx, j_idx, nx, ny, v, v_xneg_buffer, v_xpos_buffer, v_yneg_buffer, v_ypos_buffer, xneg_ypos_corner);
         };
@@ -601,8 +625,6 @@ void MHDModule2D::buffer_update_j()
             // semantics instead of imposing an extra closure.
             if (i_face == 0 && j_face == -1)
                 return 0.5 * (v_xneg_buffer[0] + v_aux_yneg(0));
-            if (i_face == nx && j_face == ny - 1)
-                return 0.5 * (v_xpos_buffer[ny - 1] + v_ypos_buffer[nx - 1]);
             if (i_face == nx && j_face == -1)
                 return 0.5 * (v_xpos_buffer[0] + v_aux_yneg(nx - 1));
             return 0.25 * (get_v(i_face - 1, j_face) + get_v(i_face, j_face) + get_v(i_face - 1, j_face + 1) +
@@ -616,8 +638,6 @@ void MHDModule2D::buffer_update_j()
             // The remaining outer endpoints stay generic.
             if (i_face == -1 && j_face == 0)
                 return 0.5 * (u_aux_xneg(0) + u_yneg_buffer[0]);
-            if (i_face == nx - 1 && j_face == ny)
-                return 0.5 * (u_xpos_buffer[ny - 1] + u_ypos_buffer[nx - 1]);
             if (i_face == -1 && j_face == ny)
                 return 0.5 * (u_aux_xneg(ny - 1) + u_ypos_buffer[0]);
             return 0.25 * (get_u(i_face, j_face - 1) + get_u(i_face + 1, j_face - 1) + get_u(i_face, j_face) +
@@ -878,86 +898,18 @@ void MHDModule2D::buffer_update_j()
         update_jy_yneg_buffer();
         update_jy_xpos_buffer();
 
-        // Corner values for jx/jy (follow u/v diagonal adjacency logic)
-        bool jx_corner_set = false;
-        bool jy_corner_set = false;
-        if (adj_it != m_adjacency.end())
+        // Pre-populate physical fallback corners; shared/diagonal corner sync runs
+        // in a second pass after every domain's edge buffers are up to date.
+        if (u_type_map[LocationType::XPositive] != PDEBoundaryType::Adjacented ||
+            u_type_map[LocationType::YNegative] != PDEBoundaryType::Adjacented)
         {
-            if (u_type_map[LocationType::YNegative] == PDEBoundaryType::Adjacented &&
-                adj_it->second.count(LocationType::YNegative))
-            {
-                Domain2DUniform* adj_domain = adj_it->second[LocationType::YNegative];
-                auto             adj_buf_it = m_jxVar->buffer_map.find(adj_domain);
-                if (adj_buf_it != m_jxVar->buffer_map.end() && adj_buf_it->second.count(LocationType::XPositive))
-                {
-                    double* adj_xpos                      = adj_buf_it->second[LocationType::XPositive];
-                    int     adj_ny                        = adj_domain->get_ny();
-                    m_jxVar->xpos_yneg_corner_map[domain] = adj_xpos[adj_ny - 1];
-                    jx_corner_set                         = true;
-                }
-            }
-            if (u_type_map[LocationType::XPositive] == PDEBoundaryType::Adjacented &&
-                adj_it->second.count(LocationType::XPositive))
-            {
-                Domain2DUniform* adj_domain = adj_it->second[LocationType::XPositive];
-                auto&            adj_types  = m_uVar->boundary_type_map[adj_domain];
-                if (adj_types[LocationType::YNegative] == PDEBoundaryType::Adjacented &&
-                    m_adjacency.count(adj_domain) && m_adjacency.at(adj_domain).count(LocationType::YNegative))
-                {
-                    Domain2DUniform* diag_domain          = m_adjacency.at(adj_domain).at(LocationType::YNegative);
-                    field2&          diag_jx              = *m_jxFieldMap[diag_domain];
-                    m_jxVar->xpos_yneg_corner_map[domain] = diag_jx(0, diag_domain->get_ny() - 1);
-                    jx_corner_set                         = true;
-                }
-            }
-
-            if (v_type_map[LocationType::XNegative] == PDEBoundaryType::Adjacented &&
-                adj_it->second.count(LocationType::XNegative))
-            {
-                Domain2DUniform* adj_domain = adj_it->second[LocationType::XNegative];
-                auto             adj_buf_it = m_jyVar->buffer_map.find(adj_domain);
-                if (adj_buf_it != m_jyVar->buffer_map.end() && adj_buf_it->second.count(LocationType::YPositive))
-                {
-                    double* adj_ypos                      = adj_buf_it->second[LocationType::YPositive];
-                    int     adj_nx                        = adj_domain->get_nx();
-                    m_jyVar->xneg_ypos_corner_map[domain] = adj_ypos[adj_nx - 1];
-                    jy_corner_set                         = true;
-                }
-            }
-            if (v_type_map[LocationType::YPositive] == PDEBoundaryType::Adjacented &&
-                adj_it->second.count(LocationType::YPositive))
-            {
-                Domain2DUniform* adj_domain = adj_it->second[LocationType::YPositive];
-                auto&            adj_types  = m_vVar->boundary_type_map[adj_domain];
-                if (adj_types[LocationType::XNegative] == PDEBoundaryType::Adjacented &&
-                    m_adjacency.count(adj_domain) && m_adjacency.at(adj_domain).count(LocationType::XNegative))
-                {
-                    Domain2DUniform* diag_domain          = m_adjacency.at(adj_domain).at(LocationType::XNegative);
-                    field2&          diag_jy              = *m_jyFieldMap[diag_domain];
-                    m_jyVar->xneg_ypos_corner_map[domain] = diag_jy(diag_domain->get_nx() - 1, 0);
-                    jy_corner_set                         = true;
-                }
-            }
+            m_jxVar->xpos_yneg_corner_map[domain] = calc_jx_face(nx, -1);
         }
 
-        if (!jx_corner_set)
+        if (v_type_map[LocationType::XNegative] != PDEBoundaryType::Adjacented ||
+            v_type_map[LocationType::YPositive] != PDEBoundaryType::Adjacented)
         {
-            const bool xpos_physical = u_type_map[LocationType::XPositive] != PDEBoundaryType::Adjacented;
-            const bool yneg_physical = u_type_map[LocationType::YNegative] != PDEBoundaryType::Adjacented;
-            if (xpos_physical || yneg_physical)
-            {
-                m_jxVar->xpos_yneg_corner_map[domain] = calc_jx_face(nx, -1);
-            }
-        }
-
-        if (!jy_corner_set)
-        {
-            const bool xneg_physical = v_type_map[LocationType::XNegative] != PDEBoundaryType::Adjacented;
-            const bool up_physical   = v_type_map[LocationType::YPositive] != PDEBoundaryType::Adjacented;
-            if (xneg_physical || up_physical)
-            {
-                m_jyVar->xneg_ypos_corner_map[domain] = calc_jy_face(-1, ny);
-            }
+            m_jyVar->xneg_ypos_corner_map[domain] = calc_jy_face(-1, ny);
         }
 
         // ---- jz (center) ghost buffers ----
@@ -1005,6 +957,82 @@ void MHDModule2D::buffer_update_j()
             }
         }
     }
+
+    // Second pass: synchronize shared/diagonal jx/jy corners now that every
+    // domain's edge buffers are freshly populated.
+    for (auto& domain : m_domains)
+    {
+        auto adj_it = m_adjacency.find(domain);
+        if (adj_it == m_adjacency.end())
+            continue;
+
+        auto& u_type_map = m_uVar->boundary_type_map[domain];
+        auto& v_type_map = m_vVar->boundary_type_map[domain];
+
+        if (u_type_map[LocationType::YNegative] == PDEBoundaryType::Adjacented &&
+            adj_it->second.count(LocationType::YNegative))
+        {
+            Domain2DUniform* adj_domain = adj_it->second[LocationType::YNegative];
+            auto             adj_buf_it = m_jxVar->buffer_map.find(adj_domain);
+            if (adj_buf_it != m_jxVar->buffer_map.end() && adj_buf_it->second.count(LocationType::XPositive))
+            {
+                double* adj_xpos                      = adj_buf_it->second[LocationType::XPositive];
+                int     adj_ny                        = adj_domain->get_ny();
+                m_jxVar->xpos_yneg_corner_map[domain] = adj_xpos[adj_ny - 1];
+            }
+        }
+        if (u_type_map[LocationType::XPositive] == PDEBoundaryType::Adjacented &&
+            adj_it->second.count(LocationType::XPositive))
+        {
+            Domain2DUniform* adj_domain = adj_it->second[LocationType::XPositive];
+            auto&            adj_types  = m_uVar->boundary_type_map[adj_domain];
+            if (adj_types[LocationType::YNegative] == PDEBoundaryType::Adjacented && m_adjacency.count(adj_domain) &&
+                m_adjacency.at(adj_domain).count(LocationType::YNegative))
+            {
+                Domain2DUniform* diag_domain          = m_adjacency.at(adj_domain).at(LocationType::YNegative);
+                field2&          diag_jx              = *m_jxFieldMap[diag_domain];
+                m_jxVar->xpos_yneg_corner_map[domain] = diag_jx(0, diag_domain->get_ny() - 1);
+            }
+            else if (u_type_map[LocationType::YNegative] != PDEBoundaryType::Adjacented)
+            {
+                auto adj_buf_it = m_jxVar->buffer_map.find(adj_domain);
+                if (adj_buf_it != m_jxVar->buffer_map.end() && adj_buf_it->second.count(LocationType::YNegative))
+                    m_jxVar->xpos_yneg_corner_map[domain] = adj_buf_it->second[LocationType::YNegative][0];
+            }
+        }
+
+        if (v_type_map[LocationType::XNegative] == PDEBoundaryType::Adjacented &&
+            adj_it->second.count(LocationType::XNegative))
+        {
+            Domain2DUniform* adj_domain = adj_it->second[LocationType::XNegative];
+            auto             adj_buf_it = m_jyVar->buffer_map.find(adj_domain);
+            if (adj_buf_it != m_jyVar->buffer_map.end() && adj_buf_it->second.count(LocationType::YPositive))
+            {
+                double* adj_ypos                      = adj_buf_it->second[LocationType::YPositive];
+                int     adj_nx                        = adj_domain->get_nx();
+                m_jyVar->xneg_ypos_corner_map[domain] = adj_ypos[adj_nx - 1];
+            }
+        }
+        if (v_type_map[LocationType::YPositive] == PDEBoundaryType::Adjacented &&
+            adj_it->second.count(LocationType::YPositive))
+        {
+            Domain2DUniform* adj_domain = adj_it->second[LocationType::YPositive];
+            auto&            adj_types  = m_vVar->boundary_type_map[adj_domain];
+            if (adj_types[LocationType::XNegative] == PDEBoundaryType::Adjacented && m_adjacency.count(adj_domain) &&
+                m_adjacency.at(adj_domain).count(LocationType::XNegative))
+            {
+                Domain2DUniform* diag_domain          = m_adjacency.at(adj_domain).at(LocationType::XNegative);
+                field2&          diag_jy              = *m_jyFieldMap[diag_domain];
+                m_jyVar->xneg_ypos_corner_map[domain] = diag_jy(diag_domain->get_nx() - 1, 0);
+            }
+            else if (v_type_map[LocationType::XNegative] != PDEBoundaryType::Adjacented)
+            {
+                auto adj_buf_it = m_jyVar->buffer_map.find(adj_domain);
+                if (adj_buf_it != m_jyVar->buffer_map.end() && adj_buf_it->second.count(LocationType::XNegative))
+                    m_jyVar->xneg_ypos_corner_map[domain] = adj_buf_it->second[LocationType::XNegative][0];
+            }
+        }
+    }
 }
 
 void MHDModule2D::phys_boundary_update_phi()
@@ -1034,14 +1062,22 @@ void MHDModule2D::phys_boundary_update_phi()
         double* v_xpos_buffer    = m_vVar->buffer_map[domain][LocationType::XPositive];
         double* v_yneg_buffer    = m_vVar->buffer_map[domain][LocationType::YNegative];
         double* v_ypos_buffer    = m_vVar->buffer_map[domain][LocationType::YPositive];
-        double  xpos_yneg_corner = m_vVar->xpos_yneg_corner_map[domain];
-        double  xneg_ypos_corner = m_uVar->xneg_ypos_corner_map[domain];
+        double       xpos_yneg_corner = m_uVar->xpos_yneg_corner_map[domain];
+        double       xneg_ypos_corner = m_vVar->xneg_ypos_corner_map[domain];
+        const double u_xpos_ypos_corner =
+            resolve_u_xpos_ypos_corner(domain, m_uVar, m_adjacency, m_uFieldMap, m_uVar->buffer_map);
+        const double v_xpos_ypos_corner =
+            resolve_v_xpos_ypos_corner(domain, m_vVar, m_adjacency, m_vFieldMap, m_vVar->buffer_map);
 
         auto get_u = [&](int i_idx, int j_idx) -> double {
+            if (i_idx == nx && j_idx == ny)
+                return u_xpos_ypos_corner;
             return get_u_with_boundary(
                 i_idx, j_idx, nx, ny, u, u_xneg_buffer, u_xpos_buffer, u_yneg_buffer, u_ypos_buffer, xpos_yneg_corner);
         };
         auto get_v = [&](int i_idx, int j_idx) -> double {
+            if (i_idx == nx && j_idx == ny)
+                return v_xpos_ypos_corner;
             return get_v_with_boundary(
                 i_idx, j_idx, nx, ny, v, v_xneg_buffer, v_xpos_buffer, v_yneg_buffer, v_ypos_buffer, xneg_ypos_corner);
         };
