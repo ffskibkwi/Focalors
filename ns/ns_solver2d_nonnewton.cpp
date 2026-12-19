@@ -227,6 +227,214 @@ namespace
 
         return mu_val;
     }
+
+    inline void ab3_ab2_ipc_u_row(int j_begin,
+                                  int j_end,
+                                  double c0,
+                                  double c1,
+                                  double c2,
+                                  double d0,
+                                  double d1,
+                                  double dt,
+                                  double inv_hx,
+                                  double inv_hy,
+                                  double qtr_inv_hx,
+                                  double qtr_inv_hy,
+                                  bool   use_bz0_inline,
+                                  double bz0_coef,
+                                  const double* __restrict__ u_im,
+                                  const double* __restrict__ u_i,
+                                  const double* __restrict__ u_ip,
+                                  const double* __restrict__ v_im,
+                                  const double* __restrict__ v_i,
+                                  const double* __restrict__ mu_im,
+                                  const double* __restrict__ mu_i,
+                                  const double* __restrict__ mu_ip,
+                                  const double* __restrict__ pm_im,
+                                  const double* __restrict__ pm_i,
+                                  const double* __restrict__ cu1,
+                                  double* __restrict__ cu2,
+                                  double* __restrict__ du1,
+                                  double* __restrict__ ut_i)
+    {
+        const double half_inv_hx2 = 0.5 * inv_hx * inv_hx;
+        if (use_bz0_inline)
+        {
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC ivdep
+#endif
+            for (int j = j_begin; j < j_end; ++j)
+            {
+                const double u_ij = u_i[j];
+                const double u_xm = u_im[j];
+                const double u_xp = u_ip[j];
+                const double u_ym = u_i[j - 1];
+                const double u_yp = u_i[j + 1];
+                const double v_lm = v_im[j];
+                const double v_cm = v_i[j];
+                const double v_lp = v_im[j + 1];
+                const double v_cp = v_i[j + 1];
+
+                const double conv_x   = u_xp * (u_xp + 2.0 * u_ij) - u_xm * (u_xm + 2.0 * u_ij);
+                const double conv_y   = (u_ij + u_yp) * (v_lp + v_cp) - (u_ym + u_ij) * (v_lm + v_cm);
+                const double conv_now = -(qtr_inv_hx * conv_x + qtr_inv_hy * conv_y);
+
+                const double mu_ij   = mu_i[j];
+                const double mu_ijp1 = mu_i[j + 1];
+                const double txx_cur = (mu_ij + mu_ip[j] + mu_ijp1 + mu_ip[j + 1]) * (u_xp - u_ij);
+                const double txx_prv = (mu_im[j] + mu_ij + mu_im[j + 1] + mu_ijp1) * (u_ij - u_xm);
+                const double txy_bot = mu_ij * ((u_ij - u_ym) * inv_hy + (v_cm - v_lm) * inv_hx);
+                const double txy_top = mu_ijp1 * ((u_yp - u_ij) * inv_hy + (v_cp - v_lp) * inv_hx);
+                const double diff_now = (txx_cur - txx_prv) * half_inv_hx2 + (txy_top - txy_bot) * inv_hy +
+                                        bz0_coef * (u_xm + 2.0 * u_ij + u_xp);
+
+                const double rhs = c0 * conv_now + c1 * cu1[j] + c2 * cu2[j] + d0 * diff_now + d1 * du1[j] -
+                                   (pm_i[j] - pm_im[j]) * inv_hx;
+                cu2[j]  = conv_now;
+                du1[j]  = diff_now;
+                ut_i[j] = u_ij + dt * rhs;
+            }
+        }
+        else
+        {
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC ivdep
+#endif
+            for (int j = j_begin; j < j_end; ++j)
+            {
+                const double u_ij = u_i[j];
+                const double u_xm = u_im[j];
+                const double u_xp = u_ip[j];
+                const double u_ym = u_i[j - 1];
+                const double u_yp = u_i[j + 1];
+                const double v_lm = v_im[j];
+                const double v_cm = v_i[j];
+                const double v_lp = v_im[j + 1];
+                const double v_cp = v_i[j + 1];
+
+                const double conv_x   = u_xp * (u_xp + 2.0 * u_ij) - u_xm * (u_xm + 2.0 * u_ij);
+                const double conv_y   = (u_ij + u_yp) * (v_lp + v_cp) - (u_ym + u_ij) * (v_lm + v_cm);
+                const double conv_now = -(qtr_inv_hx * conv_x + qtr_inv_hy * conv_y);
+
+                const double mu_ij    = mu_i[j];
+                const double mu_ijp1  = mu_i[j + 1];
+                const double txx_cur  = (mu_ij + mu_ip[j] + mu_ijp1 + mu_ip[j + 1]) * (u_xp - u_ij);
+                const double txx_prv  = (mu_im[j] + mu_ij + mu_im[j + 1] + mu_ijp1) * (u_ij - u_xm);
+                const double txy_bot  = mu_ij * ((u_ij - u_ym) * inv_hy + (v_cm - v_lm) * inv_hx);
+                const double txy_top  = mu_ijp1 * ((u_yp - u_ij) * inv_hy + (v_cp - v_lp) * inv_hx);
+                const double diff_now = (txx_cur - txx_prv) * half_inv_hx2 + (txy_top - txy_bot) * inv_hy;
+
+                const double rhs = c0 * conv_now + c1 * cu1[j] + c2 * cu2[j] + d0 * diff_now + d1 * du1[j] -
+                                   (pm_i[j] - pm_im[j]) * inv_hx;
+                cu2[j]  = conv_now;
+                du1[j]  = diff_now;
+                ut_i[j] = u_ij + dt * rhs;
+            }
+        }
+    }
+
+    inline void ab3_ab2_ipc_v_row(int j_begin,
+                                  int j_end,
+                                  double c0,
+                                  double c1,
+                                  double c2,
+                                  double d0,
+                                  double d1,
+                                  double dt,
+                                  double inv_hx,
+                                  double inv_hy,
+                                  double qtr_inv_hx,
+                                  double qtr_inv_hy,
+                                  bool   use_bz0_inline,
+                                  double bz0_coef,
+                                  const double* __restrict__ v_im,
+                                  const double* __restrict__ v_i,
+                                  const double* __restrict__ v_ip,
+                                  const double* __restrict__ u_i,
+                                  const double* __restrict__ u_ip,
+                                  const double* __restrict__ mu_i,
+                                  const double* __restrict__ mu_ip,
+                                  const double* __restrict__ pm_i,
+                                  const double* __restrict__ cv1,
+                                  double* __restrict__ cv2,
+                                  double* __restrict__ dv1,
+                                  double* __restrict__ vt_i)
+    {
+        const double half_inv_hy2 = 0.5 * inv_hy * inv_hy;
+        if (use_bz0_inline)
+        {
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC ivdep
+#endif
+            for (int j = j_begin; j < j_end; ++j)
+            {
+                const double v_ij = v_i[j];
+                const double v_xm = v_im[j];
+                const double v_xp = v_ip[j];
+                const double v_ym = v_i[j - 1];
+                const double v_yp = v_i[j + 1];
+                const double u_lb = u_i[j - 1];
+                const double u_lt = u_i[j];
+                const double u_rb = u_ip[j - 1];
+                const double u_rt = u_ip[j];
+
+                const double conv_x   = (v_ij + v_xp) * (u_rb + u_rt) - (v_xm + v_ij) * (u_lb + u_lt);
+                const double conv_y   = v_yp * (v_yp + 2.0 * v_ij) - v_ym * (v_ym + 2.0 * v_ij);
+                const double conv_now = -(qtr_inv_hx * conv_x + qtr_inv_hy * conv_y);
+
+                const double mu_ij    = mu_i[j];
+                const double mu_ipj   = mu_ip[j];
+                const double txy_lft  = mu_ij * ((u_lt - u_lb) * inv_hy + (v_ij - v_xm) * inv_hx);
+                const double txy_rgt  = mu_ipj * ((u_rt - u_rb) * inv_hy + (v_xp - v_ij) * inv_hx);
+                const double tyy_cur  = (mu_ij + mu_ipj + mu_i[j + 1] + mu_ip[j + 1]) * (v_yp - v_ij);
+                const double tyy_prv  = (mu_i[j - 1] + mu_ip[j - 1] + mu_ij + mu_ipj) * (v_ij - v_ym);
+                const double diff_now = (txy_rgt - txy_lft) * inv_hx + (tyy_cur - tyy_prv) * half_inv_hy2 +
+                                        bz0_coef * (v_ym + 2.0 * v_ij + v_yp);
+
+                const double rhs = c0 * conv_now + c1 * cv1[j] + c2 * cv2[j] + d0 * diff_now + d1 * dv1[j] -
+                                   (pm_i[j] - pm_i[j - 1]) * inv_hy;
+                cv2[j]  = conv_now;
+                dv1[j]  = diff_now;
+                vt_i[j] = v_ij + dt * rhs;
+            }
+        }
+        else
+        {
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC ivdep
+#endif
+            for (int j = j_begin; j < j_end; ++j)
+            {
+                const double v_ij = v_i[j];
+                const double v_xm = v_im[j];
+                const double v_xp = v_ip[j];
+                const double v_ym = v_i[j - 1];
+                const double v_yp = v_i[j + 1];
+                const double u_lb = u_i[j - 1];
+                const double u_lt = u_i[j];
+                const double u_rb = u_ip[j - 1];
+                const double u_rt = u_ip[j];
+
+                const double conv_x   = (v_ij + v_xp) * (u_rb + u_rt) - (v_xm + v_ij) * (u_lb + u_lt);
+                const double conv_y   = v_yp * (v_yp + 2.0 * v_ij) - v_ym * (v_ym + 2.0 * v_ij);
+                const double conv_now = -(qtr_inv_hx * conv_x + qtr_inv_hy * conv_y);
+
+                const double mu_ij    = mu_i[j];
+                const double mu_ipj   = mu_ip[j];
+                const double txy_lft  = mu_ij * ((u_lt - u_lb) * inv_hy + (v_ij - v_xm) * inv_hx);
+                const double txy_rgt  = mu_ipj * ((u_rt - u_rb) * inv_hy + (v_xp - v_ij) * inv_hx);
+                const double tyy_cur  = (mu_ij + mu_ipj + mu_i[j + 1] + mu_ip[j + 1]) * (v_yp - v_ij);
+                const double tyy_prv  = (mu_i[j - 1] + mu_ip[j - 1] + mu_ij + mu_ipj) * (v_ij - v_ym);
+                const double diff_now = (txy_rgt - txy_lft) * inv_hx + (tyy_cur - tyy_prv) * half_inv_hy2;
+
+                const double rhs = c0 * conv_now + c1 * cv1[j] + c2 * cv2[j] + d0 * diff_now + d1 * dv1[j] -
+                                   (pm_i[j] - pm_i[j - 1]) * inv_hy;
+                cv2[j]  = conv_now;
+                dv1[j]  = diff_now;
+                vt_i[j] = v_ij + dt * rhs;
+            }
+        }
+    }
 } // namespace
 
 void ConcatNSSolver2D::init_nonnewton(Variable2D* in_mu_var,
@@ -264,8 +472,31 @@ void ConcatNSSolver2D::solve_nonnewton()
     // Synchronize those duplicated nodes before reconstructing the stress tensor.
     mu_shared_boundary_field_update();
 
+    // For steady AB3(conv)+AB2(diff)+IPC with no oblique/Bz!=0 MHD, interior div(tau)
+    // is reconstructed directly from u, v, mu in the predictor hot path, so only the
+    // 1-2 cell boundary/seam stress strip is needed for outer boundary faces.
+    bool use_inline_interior_stress = false;
+    if (time_scheme == TimeScheme2D::AB3_AB2 && time_history_count >= 2 && incremental_pressure)
+    {
+        if (!(physics_cfg.enable_mhd && mhd_module))
+        {
+            use_inline_interior_stress = true;
+        }
+        else if (mhd_module->isBzZero())
+        {
+            const bool has_bx = (mhd_module->getBx() != 0.0);
+            const bool has_by = (mhd_module->getBy() != 0.0);
+            const bool has_ha = (mhd_module->getHa() != 0.0);
+            if (!has_ha || !(has_bx && has_by))
+                use_inline_interior_stress = true;
+        }
+    }
+
     // 3. Calculate Stress Tensor (tau) based on velocity and viscosity
-    stress_update();
+    if (use_inline_interior_stress)
+        stress_update_boundary_strip();
+    else
+        stress_update();
 
     // tau_xy is also stored as a duplicated corner field on shared interfaces.
     // Synchronize those nodes before using tau in the momentum predictor.
@@ -274,56 +505,159 @@ void ConcatNSSolver2D::solve_nonnewton()
     // 3.1 YPositivedate Stress Buffers (tau_xx, tau_yy)
     stress_buffer_update();
 
-    // 4. Solve Momentum Equation (Predictor Step)
-    // Replaces euler_conv_diff_inner/outer with Non-Newtonian versions
-    euler_conv_diff_inner_nonnewton();
-    euler_conv_diff_outer_nonnewton();
-
-    // MHD: predictor step finished, before div(u) boundary update
-    if (physics_cfg.enable_mhd && mhd_module)
+    if (time_scheme == TimeScheme2D::FE && !incremental_pressure)
     {
-        // The predictor swaps u/v field storage. Rebuild every physical,
-        // shared, and diagonal velocity boundary before reconstructing current.
+        // Default FE + non-incremental Chorin projection path (bit-for-bit preserved)
+        // 4. Solve Momentum Equation (Predictor Step)
+        // Replaces euler_conv_diff_inner/outer with Non-Newtonian versions
+        euler_conv_diff_inner_nonnewton();
+        euler_conv_diff_outer_nonnewton();
+
+        // MHD: predictor step finished, before div(u) boundary update
+        if (physics_cfg.enable_mhd && mhd_module)
+        {
+            // The predictor swaps u/v field storage. Rebuild every physical,
+            // shared, and diagonal velocity boundary before reconstructing current.
+            phys_boundary_update();
+            nondiag_shared_boundary_update();
+            diag_shared_boundary_update();
+
+            mhd_module->solveElectricPotential();
+            mhd_module->updateCurrentDensity();
+            mhd_module->applyLorentzForce();
+        }
+
+        // 5. YPositivedate boundary for divu (Prepare for Pressure Projection)
+        phys_boundary_update();
+        nondiag_shared_boundary_update();
+
+        // 6. Pressure Correction Loop (Projection Method)
+        for (int it = 0; it < corr_it; it++)
+        {
+            // Calculate Velocity Divergence
+            velocity_div_inner();
+            velocity_div_outer();
+
+            // Solve Poisson Equation for Pressure
+            normalize_pressure();
+            p_solver->solve();
+
+            // YPositivedate Pressure Boundaries
+            pressure_buffer_update();
+
+            // Correct Velocity with Pressure Gradient
+            add_pressure_gradient();
+
+            // Refresh physical and non-diagonal shared velocity buffers before the next
+            // correction iteration so velocity_div_outer() reads updated velocities.
+            if (it + 1 < corr_it)
+            {
+                phys_boundary_update();
+                nondiag_shared_boundary_update();
+            }
+        }
+
+        // update boundary at last to ensure other solver get xpos value at boundary
         phys_boundary_update();
         nondiag_shared_boundary_update();
         diag_shared_boundary_update();
-
-        mhd_module->solveElectricPotential();
-        mhd_module->updateCurrentDensity();
-        mhd_module->applyLorentzForce();
+        return;
     }
 
-    // 5. YPositivedate boundary for divu (Prepare for Pressure Projection)
-    phys_boundary_update();
-    nondiag_shared_boundary_update();
-
-    // 6. Pressure Correction Loop (Projection Method)
-    for (int it = 0; it < corr_it; it++)
+    if (time_scheme == TimeScheme2D::FE)
     {
-        // Calculate Velocity Divergence
-        velocity_div_inner();
-        velocity_div_outer();
+        // FE + incremental pressure correction
+        ensure_p_phys_storage();
+        euler_conv_diff_inner_nonnewton();
+        euler_conv_diff_outer_nonnewton();
+        subtract_physical_pressure_gradient(dt);
 
-        // Solve Poisson Equation for Pressure
-        normalize_pressure();
-        p_solver->solve();
-
-        // YPositivedate Pressure Boundaries
-        pressure_buffer_update();
-
-        // Correct Velocity with Pressure Gradient
-        add_pressure_gradient();
-
-        // Refresh physical and non-diagonal shared velocity buffers before the next
-        // correction iteration so velocity_div_outer() reads updated velocities.
-        if (it + 1 < corr_it)
+        if (physics_cfg.enable_mhd && mhd_module)
         {
             phys_boundary_update();
             nondiag_shared_boundary_update();
+            diag_shared_boundary_update();
+
+            mhd_module->solveElectricPotential();
+            mhd_module->updateCurrentDensity();
+            mhd_module->applyLorentzForce();
+        }
+
+        phys_boundary_update();
+        nondiag_shared_boundary_update();
+
+        run_incremental_pressure_projection(false);
+
+        phys_boundary_update();
+        nondiag_shared_boundary_update();
+        diag_shared_boundary_update();
+        return;
+    }
+
+    // Multi-step path (AB2 or AB3_AB2) with optional incremental pressure correction
+    ensure_multistep_storage();
+    if (incremental_pressure)
+        ensure_p_phys_storage();
+
+    // Evaluate MHD Lorentz acceleration at velocity time level t^n before updating u/v
+    bool use_mhd_general = false;
+    bool use_bz0_mhd     = false;
+    if (physics_cfg.enable_mhd && mhd_module)
+    {
+        mhd_module->solveElectricPotential();
+        if (mhd_module->isBzZero())
+        {
+            const bool has_bx = (mhd_module->getBx() != 0.0);
+            const bool has_by = (mhd_module->getBy() != 0.0);
+            const bool has_ha = (mhd_module->getHa() != 0.0);
+            if (has_ha && (has_bx || has_by))
+            {
+                use_bz0_mhd = true;
+                // Only oblique in-plane B (both Bx != 0 and By != 0) requires jz field;
+                // single-axis in-plane B is evaluated algebraically inline from u or v.
+                if (has_bx && has_by)
+                    mhd_module->updateCurrentDensity();
+            }
+        }
+        else
+        {
+            mhd_module->updateCurrentDensity();
+            use_mhd_general = mhd_module->computeLorentzAcceleration(u_temp_field_map, v_temp_field_map);
         }
     }
 
-    // update boundary at last to ensure other solver get xpos value at boundary
+    double c0 = 1.0, c1 = 0.0, c2 = 0.0, d0 = 1.0, d1 = 0.0;
+    compute_multistep_weights(c0, c1, c2, d0, d1);
+    multistep_conv_diff_nonnewton(c0, c1, c2, d0, d1, use_mhd_general, use_bz0_mhd);
+
+    phys_boundary_update();
+    nondiag_shared_boundary_update();
+
+    if (incremental_pressure)
+    {
+        run_incremental_pressure_projection(true);
+    }
+    else
+    {
+        for (int it = 0; it < corr_it; it++)
+        {
+            velocity_div_inner();
+            velocity_div_outer();
+
+            normalize_pressure();
+            p_solver->solve();
+
+            pressure_buffer_update();
+            add_pressure_gradient();
+
+            if (it + 1 < corr_it)
+            {
+                phys_boundary_update();
+                nondiag_shared_boundary_update();
+            }
+        }
+    }
+
     phys_boundary_update();
     nondiag_shared_boundary_update();
     diag_shared_boundary_update();
@@ -1182,6 +1516,137 @@ void ConcatNSSolver2D::stress_update()
     }
 }
 
+void ConcatNSSolver2D::stress_update_boundary_strip()
+{
+    for (auto& domain : domains)
+    {
+        field2& u      = *u_field_map[domain];
+        field2& v      = *v_field_map[domain];
+        field2& mu     = *mu_field_map[domain];
+        field2& tau_xx = *tau_xx_field_map[domain];
+        field2& tau_yy = *tau_yy_field_map[domain];
+        field2& tau_xy = *tau_xy_field_map[domain];
+
+        const int    nx     = u.get_nx();
+        const int    ny     = u.get_ny();
+        const double inv_hx = 1.0 / domain->hx;
+        const double inv_hy = 1.0 / domain->hy;
+
+        double* u_xneg_buffer = u_buffer_map[domain][LocationType::XNegative];
+        double* u_xpos_buffer = u_buffer_map[domain][LocationType::XPositive];
+        double* u_yneg_buffer = u_buffer_map[domain][LocationType::YNegative];
+        double* u_ypos_buffer = u_buffer_map[domain][LocationType::YPositive];
+
+        double* v_xneg_buffer = v_buffer_map[domain][LocationType::XNegative];
+        double* v_xpos_buffer = v_buffer_map[domain][LocationType::XPositive];
+        double* v_yneg_buffer = v_buffer_map[domain][LocationType::YNegative];
+        double* v_ypos_buffer = v_buffer_map[domain][LocationType::YPositive];
+
+        const double u_xpos_ypos_corner =
+            resolve_u_xpos_ypos_corner(domain, u_var, adjacency, u_field_map, u_buffer_map);
+        const double v_xpos_ypos_corner =
+            resolve_v_xpos_ypos_corner(domain, v_var, adjacency, v_field_map, v_buffer_map);
+
+        const bool has_xpos_adj             = get_adjacent_domain(adjacency, domain, LocationType::XPositive) != nullptr;
+        const bool has_ypos_adj             = get_adjacent_domain(adjacency, domain, LocationType::YPositive) != nullptr;
+        const bool compute_top_right_corner = (has_xpos_adj == has_ypos_adj);
+
+        const auto   u_corner_it        = xpos_yneg_corner_map.find(domain);
+        const double u_xpos_yneg_corner = (u_corner_it != xpos_yneg_corner_map.end()) ? u_corner_it->second : 0.0;
+        const auto   v_corner_it        = xneg_ypos_corner_map.find(domain);
+        const double v_xneg_ypos_corner = (v_corner_it != xneg_ypos_corner_map.end()) ? v_corner_it->second : 0.0;
+
+        auto get_u = [&](int i, int j) -> double {
+            if (i == nx && j == ny)
+                return u_xpos_ypos_corner;
+            return get_u_with_boundary(
+                i, j, nx, ny, u, u_xneg_buffer, u_xpos_buffer, u_yneg_buffer, u_ypos_buffer, u_xpos_yneg_corner);
+        };
+        auto get_v = [&](int i, int j) -> double {
+            if (i == nx && j == ny)
+                return v_xpos_ypos_corner;
+            return get_v_with_boundary(
+                i, j, nx, ny, v, v_xneg_buffer, v_xpos_buffer, v_yneg_buffer, v_ypos_buffer, v_xneg_ypos_corner);
+        };
+
+        auto eval_normal = [&](int i, int j) {
+            const double mu_cen = 0.25 * (mu(i, j) + mu(i + 1, j) + mu(i, j + 1) + mu(i + 1, j + 1));
+            const double u_r    = (i < nx - 1) ? u(i + 1, j) : u_xpos_buffer[j];
+            const double v_t    = (j < ny - 1) ? v(i, j + 1) : v_ypos_buffer[i];
+            tau_xx(i, j)        = 2.0 * mu_cen * (u_r - u(i, j)) * inv_hx;
+            tau_yy(i, j)        = 2.0 * mu_cen * (v_t - v(i, j)) * inv_hy;
+        };
+
+        auto eval_shear = [&](int i, int j) {
+            const double du_dy = (get_u(i, j) - get_u(i, j - 1)) * inv_hy;
+            const double dv_dx = (get_v(i, j) - get_v(i - 1, j)) * inv_hx;
+            tau_xy(i, j)       = mu(i, j) * (du_dy + dv_dx);
+        };
+
+        if (nx < 4 || ny < 4)
+        {
+            for (int i = 0; i < nx; ++i)
+                for (int j = 0; j < ny; ++j)
+                    eval_normal(i, j);
+            for (int i = 0; i <= nx; ++i)
+            {
+                const int j_end = (i == nx && !compute_top_right_corner) ? ny : (ny + 1);
+                for (int j = 0; j < j_end; ++j)
+                    eval_shear(i, j);
+            }
+            continue;
+        }
+
+        // Normal stresses on columns i in {0, nx-2, nx-1} and rows j in {0, ny-2, ny-1},
+        // and shear stress on node columns i in {0, 1, nx-1, nx} and rows j in {0, 1, ny-1, ny}.
+        // All four index sets are strictly disjoint and executed in one OpenMP region per domain.
+#ifdef _OPENMP
+#pragma omp parallel if (nx + ny >= 512)
+#endif
+        {
+#ifdef _OPENMP
+#pragma omp for schedule(static) nowait
+#endif
+            for (int j = 0; j < ny; ++j)
+            {
+                eval_normal(0, j);
+                eval_normal(nx - 2, j);
+                eval_normal(nx - 1, j);
+            }
+#ifdef _OPENMP
+#pragma omp for schedule(static) nowait
+#endif
+            for (int i = 1; i < nx - 2; ++i)
+            {
+                eval_normal(i, 0);
+                eval_normal(i, ny - 2);
+                eval_normal(i, ny - 1);
+            }
+#ifdef _OPENMP
+#pragma omp for schedule(static) nowait
+#endif
+            for (int j = 0; j <= ny; ++j)
+            {
+                eval_shear(0, j);
+                eval_shear(1, j);
+                eval_shear(nx - 1, j);
+                if (j < ny || compute_top_right_corner)
+                    eval_shear(nx, j);
+            }
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+            for (int i = 2; i < nx - 1; ++i)
+            {
+                eval_shear(i, 0);
+                eval_shear(i, 1);
+                eval_shear(i, ny - 1);
+                eval_shear(i, ny);
+            }
+        }
+    }
+}
+
 void ConcatNSSolver2D::euler_conv_diff_inner_nonnewton()
 {
     for (auto& domain : domains)
@@ -1403,4 +1868,454 @@ void ConcatNSSolver2D::euler_conv_diff_outer_nonnewton()
         swap_field_data(u, u_temp);
         swap_field_data(v, v_temp);
     }
+}
+
+void ConcatNSSolver2D::multistep_conv_diff_nonnewton(double c0,
+                                                     double c1,
+                                                     double c2,
+                                                     double d0,
+                                                     double d1,
+                                                     bool   use_mhd_general,
+                                                     bool   use_bz0_mhd)
+{
+    const bool is_ab3 = (time_scheme == TimeScheme2D::AB3_AB2);
+    const bool has_h1 = (time_history_count >= 1);
+    const bool has_h2 = (is_ab3 && time_history_count >= 2);
+    const bool use_p  = incremental_pressure;
+    const int  p1     = is_ab3 ? conv_slot_p1 : 0;
+    const int  p2     = is_ab3 ? (1 - conv_slot_p1) : 0;
+
+    bool   use_bz0_inline_u  = false;
+    bool   use_bz0_inline_v  = false;
+    bool   use_bz0_jz        = false;
+    double bz0_inline_coef_u = 0.0;
+    double bz0_inline_coef_v = 0.0;
+    double bz0_coef_u        = 0.0;
+    double bz0_coef_v        = 0.0;
+    if (use_bz0_mhd)
+    {
+        const double mhd_bx = mhd_module->getBx();
+        const double mhd_by = mhd_module->getBy();
+        const double mhd_ha = mhd_module->getHa();
+        const double mhd_re = mhd_module->getRe();
+        if (mhd_re == 0.0)
+            throw std::runtime_error("ConcatNSSolver2D::multistep_conv_diff_nonnewton: MHD Re is zero");
+        const double accel_coef = (mhd_ha * mhd_ha) / mhd_re;
+        if (mhd_bx == 0.0 && mhd_by != 0.0)
+        {
+            use_bz0_inline_u  = true;
+            bz0_inline_coef_u = -0.25 * accel_coef * mhd_by * mhd_by;
+        }
+        else if (mhd_by == 0.0 && mhd_bx != 0.0)
+        {
+            use_bz0_inline_v  = true;
+            bz0_inline_coef_v = -0.25 * accel_coef * mhd_bx * mhd_bx;
+        }
+        else if (mhd_bx != 0.0 && mhd_by != 0.0)
+        {
+            use_bz0_jz = true;
+            bz0_coef_u = mhd_module->getBzZeroLorentzCoefU();
+            bz0_coef_v = mhd_module->getBzZeroLorentzCoefV();
+        }
+    }
+    const bool has_bz0_jz_u = use_bz0_jz && (bz0_coef_u != 0.0);
+    const bool has_bz0_jz_v = use_bz0_jz && (bz0_coef_v != 0.0);
+    const bool hot_ab3_inc  = (is_ab3 && has_h2 && use_p && !use_mhd_general && !use_bz0_jz);
+
+    for (auto* domain : domains)
+    {
+        field2&       u      = *u_field_map.at(domain);
+        field2&       v      = *v_field_map.at(domain);
+        field2&       u_temp = *u_temp_field_map.at(domain);
+        field2&       v_temp = *v_temp_field_map.at(domain);
+        const field2& tau_xx = *tau_xx_field_map.at(domain);
+        const field2& tau_yy = *tau_yy_field_map.at(domain);
+        const field2& tau_xy = *tau_xy_field_map.at(domain);
+
+        const int nx = u.get_nx();
+        const int ny = u.get_ny();
+        if (nx < 2 || ny < 2)
+            throw std::runtime_error("ConcatNSSolver2D::multistep_conv_diff_nonnewton: domain grid must be at least 2x2");
+
+        const double hx         = domain->hx;
+        const double hy         = domain->hy;
+        const double inv_hx     = 1.0 / hx;
+        const double inv_hy     = 1.0 / hy;
+        const double qtr_inv_hx = 0.25 * inv_hx;
+        const double qtr_inv_hy = 0.25 * inv_hy;
+
+        const size_t ny_sz      = static_cast<size_t>(ny);
+        const size_t row_stride = ny_sz * 3u;
+        const size_t off_p1     = static_cast<size_t>(p1) * ny_sz;
+        const size_t off_p2     = static_cast<size_t>(p2) * ny_sz;
+        const size_t off_d      = 2u * ny_sz;
+        double*      hu_base    = hist_u_map.at(domain).data();
+        double*      hv_base    = hist_v_map.at(domain).data();
+
+        const field2* p_mid       = use_p ? p_phys_mid_map.at(domain).get() : nullptr;
+        const field2* jz_field    = (has_bz0_jz_u || has_bz0_jz_v) ? mhd_module->getJzField(domain) : nullptr;
+        const double* jz_xneg_buf = has_bz0_jz_u ? mhd_module->getJzXNegBuffer(domain) : nullptr;
+        const double* jz_yneg_buf = has_bz0_jz_v ? mhd_module->getJzYNegBuffer(domain) : nullptr;
+
+        const bool u_xneg_adjacented =
+            u_var->boundary_type_map[domain][LocationType::XNegative] == PDEBoundaryType::Adjacented;
+        const bool v_yneg_adjacented =
+            v_var->boundary_type_map[domain][LocationType::YNegative] == PDEBoundaryType::Adjacented;
+
+        const double* p_mid_xneg_buf =
+            (use_p && u_xneg_adjacented) ? p_phys_mid_buffer_map.at(domain).at(LocationType::XNegative).data() : nullptr;
+        const double* p_mid_yneg_buf =
+            (use_p && v_yneg_adjacented) ? p_phys_mid_buffer_map.at(domain).at(LocationType::YNegative).data() : nullptr;
+
+        if (hot_ab3_inc)
+        {
+            // Unit-stride row-packed SoA SIMD hot path with L1d j-tiling (JB=128),
+            // 2D (i, j_tile) OpenMP load balancing, and exact inline interior div(tau)
+            // directly from u, v, mu (eliminating interior tau_xx/tau_yy/tau_xy traffic).
+            const field2& mu      = *mu_field_map.at(domain);
+            const double* u_base  = u.value;
+            const double* v_base  = v.value;
+            const double* mu_base = mu.value;
+            const double* pm_base = p_mid->value;
+            double*       ut_base = u_temp.value;
+            double*       vt_base = v_temp.value;
+            const size_t  ny_node = static_cast<size_t>(ny + 1);
+            const int     n_rows  = nx - 2;
+            const int     j_len   = ny - 2;
+            constexpr int JB      = 128;
+            const int     n_tiles = (j_len + JB - 1) / JB;
+            const int     n_tasks = n_rows * n_tiles;
+
+            OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
+            for (int task = 0; task < n_tasks; ++task)
+            {
+                const int    i      = (task / n_tiles) + 1;
+                const int    tile   = task % n_tiles;
+                const int    j_beg  = 1 + tile * JB;
+                const int    j_end  = std::min(ny - 1, j_beg + JB);
+                const size_t off_im = static_cast<size_t>(i - 1) * ny_sz;
+                const size_t off_i  = static_cast<size_t>(i) * ny_sz;
+                const size_t off_ip = static_cast<size_t>(i + 1) * ny_sz;
+                const size_t mu_im  = static_cast<size_t>(i - 1) * ny_node;
+                const size_t mu_i   = static_cast<size_t>(i) * ny_node;
+                const size_t mu_ip  = static_cast<size_t>(i + 1) * ny_node;
+                double*      hu_row = hu_base + static_cast<size_t>(i) * row_stride;
+                double*      hv_row = hv_base + static_cast<size_t>(i) * row_stride;
+                ab3_ab2_ipc_u_row(j_beg,
+                                  j_end,
+                                  c0,
+                                  c1,
+                                  c2,
+                                  d0,
+                                  d1,
+                                  dt,
+                                  inv_hx,
+                                  inv_hy,
+                                  qtr_inv_hx,
+                                  qtr_inv_hy,
+                                  use_bz0_inline_u,
+                                  bz0_inline_coef_u,
+                                  u_base + off_im,
+                                  u_base + off_i,
+                                  u_base + off_ip,
+                                  v_base + off_im,
+                                  v_base + off_i,
+                                  mu_base + mu_im,
+                                  mu_base + mu_i,
+                                  mu_base + mu_ip,
+                                  pm_base + off_im,
+                                  pm_base + off_i,
+                                  hu_row + off_p1,
+                                  hu_row + off_p2,
+                                  hu_row + off_d,
+                                  ut_base + off_i);
+                ab3_ab2_ipc_v_row(j_beg,
+                                  j_end,
+                                  c0,
+                                  c1,
+                                  c2,
+                                  d0,
+                                  d1,
+                                  dt,
+                                  inv_hx,
+                                  inv_hy,
+                                  qtr_inv_hx,
+                                  qtr_inv_hy,
+                                  use_bz0_inline_v,
+                                  bz0_inline_coef_v,
+                                  v_base + off_im,
+                                  v_base + off_i,
+                                  v_base + off_ip,
+                                  u_base + off_i,
+                                  u_base + off_ip,
+                                  mu_base + mu_i,
+                                  mu_base + mu_ip,
+                                  pm_base + off_i,
+                                  hv_row + off_p1,
+                                  hv_row + off_p2,
+                                  hv_row + off_d,
+                                  vt_base + off_i);
+            }
+        }
+        else
+        {
+            // General path (startup steps 1-2, AB2, noninc, oblique in-plane B, or Bz != 0 MHD)
+            OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
+            for (int i = 1; i < nx - 1; ++i)
+            {
+                double*       hu_row = hu_base + static_cast<size_t>(i) * row_stride;
+                const double* cu1    = hu_row + off_p1;
+                double*       cu2    = hu_row + off_p2;
+                double*       du1    = hu_row + off_d;
+                for (int j = 1; j < ny - 1; ++j)
+                {
+                    const double u_ij = u(i, j);
+                    const double u_xm = u(i - 1, j);
+                    const double u_xp = u(i + 1, j);
+                    const double conv_x = u_xp * (u_xp + 2.0 * u_ij) - u_xm * (u_xm + 2.0 * u_ij);
+                    const double conv_y = (u_ij + u(i, j + 1)) * (v(i - 1, j + 1) + v(i, j + 1)) -
+                                          (u(i, j - 1) + u_ij) * (v(i - 1, j) + v(i, j));
+                    const double conv_now = -(qtr_inv_hx * conv_x + qtr_inv_hy * conv_y);
+
+                    const double diff_visc = (tau_xx(i, j) - tau_xx(i - 1, j)) * inv_hx +
+                                             (tau_xy(i, j + 1) - tau_xy(i, j)) * inv_hy;
+                    double mhd_accel = 0.0;
+                    if (use_bz0_inline_u)
+                        mhd_accel = bz0_inline_coef_u * (u_xm + 2.0 * u_ij + u_xp);
+                    else if (has_bz0_jz_u)
+                        mhd_accel = bz0_coef_u * ((*jz_field)(i - 1, j) + (*jz_field)(i, j));
+                    else if (use_mhd_general)
+                        mhd_accel = u_temp(i, j);
+                    const double diff_now = diff_visc + mhd_accel;
+
+                    double rhs = c0 * conv_now + d0 * diff_now;
+                    if (has_h1)
+                        rhs += c1 * cu1[j] + d1 * du1[j];
+                    if (has_h2)
+                        rhs += c2 * cu2[j];
+                    if (use_p)
+                        rhs -= ((*p_mid)(i, j) - (*p_mid)(i - 1, j)) * inv_hx;
+
+                    cu2[j]       = conv_now;
+                    du1[j]       = diff_now;
+                    u_temp(i, j) = u_ij + dt * rhs;
+                }
+
+                double*       hv_row = hv_base + static_cast<size_t>(i) * row_stride;
+                const double* cv1    = hv_row + off_p1;
+                double*       cv2    = hv_row + off_p2;
+                double*       dv1    = hv_row + off_d;
+                for (int j = 1; j < ny - 1; ++j)
+                {
+                    const double v_ij   = v(i, j);
+                    const double v_ym   = v(i, j - 1);
+                    const double v_yp   = v(i, j + 1);
+                    const double conv_x = (v_ij + v(i + 1, j)) * (u(i + 1, j - 1) + u(i + 1, j)) -
+                                          (v(i - 1, j) + v_ij) * (u(i, j - 1) + u(i, j));
+                    const double conv_y   = v_yp * (v_yp + 2.0 * v_ij) - v_ym * (v_ym + 2.0 * v_ij);
+                    const double conv_now = -(qtr_inv_hx * conv_x + qtr_inv_hy * conv_y);
+
+                    const double diff_visc = (tau_xy(i + 1, j) - tau_xy(i, j)) * inv_hx +
+                                             (tau_yy(i, j) - tau_yy(i, j - 1)) * inv_hy;
+                    double mhd_accel = 0.0;
+                    if (use_bz0_inline_v)
+                        mhd_accel = bz0_inline_coef_v * (v_ym + 2.0 * v_ij + v_yp);
+                    else if (has_bz0_jz_v)
+                        mhd_accel = bz0_coef_v * ((*jz_field)(i, j - 1) + (*jz_field)(i, j));
+                    else if (use_mhd_general)
+                        mhd_accel = v_temp(i, j);
+                    const double diff_now = diff_visc + mhd_accel;
+
+                    double rhs = c0 * conv_now + d0 * diff_now;
+                    if (has_h1)
+                        rhs += c1 * cv1[j] + d1 * dv1[j];
+                    if (has_h2)
+                        rhs += c2 * cv2[j];
+                    if (use_p)
+                        rhs -= ((*p_mid)(i, j) - (*p_mid)(i, j - 1)) * inv_hy;
+
+                    cv2[j]       = conv_now;
+                    dv1[j]       = diff_now;
+                    v_temp(i, j) = v_ij + dt * rhs;
+                }
+            }
+        }
+
+        // 3. Outer boundary faces (each face visited exactly once)
+        const double* v_xneg_buffer = v_buffer_map[domain][LocationType::XNegative];
+        const double* v_xpos_buffer = v_buffer_map[domain][LocationType::XPositive];
+        const double* v_yneg_buffer = v_buffer_map[domain][LocationType::YNegative];
+        const double* v_ypos_buffer = v_buffer_map[domain][LocationType::YPositive];
+
+        const double* u_xneg_buffer = u_buffer_map[domain][LocationType::XNegative];
+        const double* u_xpos_buffer = u_buffer_map[domain][LocationType::XPositive];
+        const double* u_yneg_buffer = u_buffer_map[domain][LocationType::YNegative];
+        const double* u_ypos_buffer = u_buffer_map[domain][LocationType::YPositive];
+
+        const double* tau_xx_xneg_buffer = tau_xx_buffer_map[domain][LocationType::XNegative];
+        const double* tau_yy_yneg_buffer = tau_yy_buffer_map[domain][LocationType::YNegative];
+
+        const auto   u_corner_it        = xpos_yneg_corner_map.find(domain);
+        const double u_xpos_yneg_corner = (u_corner_it != xpos_yneg_corner_map.end()) ? u_corner_it->second : 0.0;
+        const auto   v_corner_it        = xneg_ypos_corner_map.find(domain);
+        const double v_xneg_ypos_corner = (v_corner_it != xneg_ypos_corner_map.end()) ? v_corner_it->second : 0.0;
+
+        auto bound_cal_u = [&](int i, int j) {
+            const double u_ij   = u(i, j);
+            const double u_xneg = i == 0 ? u_xneg_buffer[j] : u(i - 1, j);
+            const double u_xpos = i == nx - 1 ? u_xpos_buffer[j] : u(i + 1, j);
+            const double u_yneg = j == 0 ? u_yneg_buffer[i] : u(i, j - 1);
+            const double u_ypos = j == ny - 1 ? u_ypos_buffer[i] : u(i, j + 1);
+
+            const double v_xneg = i == 0 ? v_xneg_buffer[j] : v(i - 1, j);
+            const double v_ypos = j == ny - 1 ? v_ypos_buffer[i] : v(i, j + 1);
+
+            const double v_xneg_ypos = i == 0 ? (j == ny - 1 ? v_xneg_ypos_corner : v_xneg_buffer[j + 1]) :
+                                                (j == ny - 1 ? v_ypos_buffer[i - 1] : v(i - 1, j + 1));
+
+            const double u_conv_x = u_xpos * (u_xpos + 2.0 * u_ij) - u_xneg * (u_xneg + 2.0 * u_ij);
+            const double u_conv_y = (u_ij + u_ypos) * (v_xneg_ypos + v_ypos) - (u_yneg + u_ij) * (v_xneg + v(i, j));
+            const double conv_now = -(qtr_inv_hx * u_conv_x + qtr_inv_hy * u_conv_y);
+
+            const double t_xx_prev = (i == 0) ? tau_xx_xneg_buffer[j] : tau_xx(i - 1, j);
+            const double diff_visc = (tau_xx(i, j) - t_xx_prev) * inv_hx + (tau_xy(i, j + 1) - tau_xy(i, j)) * inv_hy;
+            double       mhd_accel = 0.0;
+            if (use_bz0_inline_u)
+            {
+                mhd_accel = bz0_inline_coef_u * (u_xneg + 2.0 * u_ij + u_xpos);
+            }
+            else if (has_bz0_jz_u)
+            {
+                const double jz_prev = (i == 0) ? jz_xneg_buf[j] : (*jz_field)(i - 1, j);
+                mhd_accel            = bz0_coef_u * (jz_prev + (*jz_field)(i, j));
+            }
+            else if (use_mhd_general)
+            {
+                mhd_accel = u_temp(i, j);
+            }
+            const double diff_now = diff_visc + mhd_accel;
+
+            double* hu_row = hu_base + static_cast<size_t>(i) * row_stride;
+            double  rhs    = c0 * conv_now + d0 * diff_now;
+            if (has_h1)
+                rhs += c1 * hu_row[off_p1 + static_cast<size_t>(j)] + d1 * hu_row[off_d + static_cast<size_t>(j)];
+            if (has_h2)
+                rhs += c2 * hu_row[off_p2 + static_cast<size_t>(j)];
+            if (use_p)
+            {
+                const double p_left = (i == 0) ? p_mid_xneg_buf[j] : (*p_mid)(i - 1, j);
+                rhs -= ((*p_mid)(i, j) - p_left) * inv_hx;
+            }
+
+            hu_row[off_p2 + static_cast<size_t>(j)] = conv_now;
+            hu_row[off_d + static_cast<size_t>(j)]  = diff_now;
+            u_temp(i, j)                            = u_ij + dt * rhs;
+        };
+
+        auto bound_cal_v = [&](int i, int j) {
+            const double v_ij   = v(i, j);
+            const double v_xneg = i == 0 ? v_xneg_buffer[j] : v(i - 1, j);
+            const double v_xpos = i == nx - 1 ? v_xpos_buffer[j] : v(i + 1, j);
+            const double v_yneg = j == 0 ? v_yneg_buffer[i] : v(i, j - 1);
+            const double v_ypos = j == ny - 1 ? v_ypos_buffer[i] : v(i, j + 1);
+
+            const double u_xpos = i == nx - 1 ? u_xpos_buffer[j] : u(i + 1, j);
+            const double u_yneg = j == 0 ? u_yneg_buffer[i] : u(i, j - 1);
+
+            const double u_xpos_yneg = j == 0 ? (i == nx - 1 ? u_xpos_yneg_corner : u_yneg_buffer[i + 1]) :
+                                                (i == nx - 1 ? u_xpos_buffer[j - 1] : u(i + 1, j - 1));
+
+            const double v_conv_x = (v_ij + v_xpos) * (u_xpos_yneg + u_xpos) - (v_xneg + v_ij) * (u_yneg + u(i, j));
+            const double v_conv_y = v_ypos * (v_ypos + 2.0 * v_ij) - v_yneg * (v_yneg + 2.0 * v_ij);
+            const double conv_now = -(qtr_inv_hx * v_conv_x + qtr_inv_hy * v_conv_y);
+
+            const double t_yy_prev = (j == 0) ? tau_yy_yneg_buffer[i] : tau_yy(i, j - 1);
+            const double diff_visc = (tau_xy(i + 1, j) - tau_xy(i, j)) * inv_hx + (tau_yy(i, j) - t_yy_prev) * inv_hy;
+            double       mhd_accel = 0.0;
+            if (use_bz0_inline_v)
+            {
+                mhd_accel = bz0_inline_coef_v * (v_yneg + 2.0 * v_ij + v_ypos);
+            }
+            else if (has_bz0_jz_v)
+            {
+                const double jz_prev = (j == 0) ? jz_yneg_buf[i] : (*jz_field)(i, j - 1);
+                mhd_accel            = bz0_coef_v * (jz_prev + (*jz_field)(i, j));
+            }
+            else if (use_mhd_general)
+            {
+                mhd_accel = v_temp(i, j);
+            }
+            const double diff_now = diff_visc + mhd_accel;
+
+            double* hv_row = hv_base + static_cast<size_t>(i) * row_stride;
+            double  rhs    = c0 * conv_now + d0 * diff_now;
+            if (has_h1)
+                rhs += c1 * hv_row[off_p1 + static_cast<size_t>(j)] + d1 * hv_row[off_d + static_cast<size_t>(j)];
+            if (has_h2)
+                rhs += c2 * hv_row[off_p2 + static_cast<size_t>(j)];
+            if (use_p)
+            {
+                const double p_down = (j == 0) ? p_mid_yneg_buf[i] : (*p_mid)(i, j - 1);
+                rhs -= ((*p_mid)(i, j) - p_down) * inv_hy;
+            }
+
+            hv_row[off_p2 + static_cast<size_t>(j)] = conv_now;
+            hv_row[off_d + static_cast<size_t>(j)]  = diff_now;
+            v_temp(i, j)                            = v_ij + dt * rhs;
+        };
+
+        // Disjoint outer u and v faces executed in a single OpenMP parallel region per domain
+#ifdef _OPENMP
+#pragma omp parallel if (nx + ny >= 512)
+#endif
+        {
+#ifdef _OPENMP
+#pragma omp for schedule(static) nowait
+#endif
+            for (int j = 0; j < ny; ++j)
+            {
+                if (u_xneg_adjacented)
+                    bound_cal_u(0, j);
+                else
+                    u_temp(0, j) = u(0, j);
+                bound_cal_u(nx - 1, j);
+            }
+#ifdef _OPENMP
+#pragma omp for schedule(static) nowait
+#endif
+            for (int i = 1; i < nx - 1; ++i)
+            {
+                bound_cal_u(i, 0);
+                bound_cal_u(i, ny - 1);
+            }
+#ifdef _OPENMP
+#pragma omp for schedule(static) nowait
+#endif
+            for (int i = 0; i < nx; ++i)
+            {
+                if (v_yneg_adjacented)
+                    bound_cal_v(i, 0);
+                else
+                    v_temp(i, 0) = v(i, 0);
+                bound_cal_v(i, ny - 1);
+            }
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+            for (int j = 1; j < ny - 1; ++j)
+            {
+                bound_cal_v(0, j);
+                bound_cal_v(nx - 1, j);
+            }
+        }
+
+        swap_field_data(u, u_temp);
+        swap_field_data(v, v_temp);
+    }
+
+    if (is_ab3)
+        conv_slot_p1 = p2;
+    dt_prev2           = dt_prev1;
+    dt_prev1           = dt;
+    time_history_count = std::min(time_history_count + 1, 2);
 }

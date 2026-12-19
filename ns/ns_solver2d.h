@@ -6,8 +6,28 @@
 #include "pe/concat/concat_solver2d.h"
 
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
+
+enum class TimeScheme2D
+{
+    FE,
+    AB2,
+    AB3_AB2
+};
+
+TimeScheme2D parse_time_scheme_2d(const std::string& scheme_name);
+std::string  time_scheme_2d_name(TimeScheme2D scheme);
+
+struct FlowStabilityNumbers
+{
+    double max_cfl = 0.0;
+    double max_fo  = 0.0;
+    double max_u   = 0.0;
+    double max_v   = 0.0;
+    double max_mu  = 0.0;
+};
 
 class ConcatNSSolver2D
 {
@@ -28,6 +48,14 @@ public:
     void variable_check();
     void init_mhd(Variable2D* in_phi_var = nullptr);
     void setTimeStep(double in_dt);
+    void set_time_scheme(TimeScheme2D scheme);
+    TimeScheme2D get_time_scheme() const { return time_scheme; }
+    void set_incremental_pressure(bool enable);
+    bool is_incremental_pressure() const { return incremental_pressure; }
+    void reset_time_history();
+    void zero_physical_pressure();
+    void init_physical_pressure_from_p_var(double scale = 1.0);
+    FlowStabilityNumbers compute_cfl_fo_numbers() const;
     void solve();
     void normalize_pressure();
 
@@ -151,6 +179,21 @@ public:
 
 private:
     void neumann_corner_closure_update();
+    void stress_update_boundary_strip();
+    void ensure_multistep_storage();
+    void ensure_p_phys_storage();
+    void update_p_phys_mid_buffers();
+    void subtract_physical_pressure_gradient(double scale_dt);
+    void run_incremental_pressure_projection(bool extrapolate_to_end);
+    void compute_multistep_weights(double& c0, double& c1, double& c2, double& d0, double& d1) const;
+    void multistep_conv_diff_newtonian(double c0, double c1, double c2, double d0, double d1, bool use_mhd);
+    void multistep_conv_diff_nonnewton(double c0,
+                                       double c1,
+                                       double c2,
+                                       double d0,
+                                       double d1,
+                                       bool   use_mhd_general,
+                                       bool   use_bz0_mhd);
 
 protected:
     std::vector<Domain2DUniform*>                                                            domains;
@@ -174,6 +217,24 @@ protected:
     std::unordered_map<Domain2DUniform*, double>& xpos_yneg_corner_map;
 
     std::unique_ptr<MHDModule2D> mhd_module;
+
+    // Multi-step time integration and incremental pressure correction state (lazily allocated)
+    TimeScheme2D time_scheme          = TimeScheme2D::FE;
+    bool         incremental_pressure = false;
+    int          time_history_count   = 0;
+    int          conv_slot_p1         = 0;
+    double       dt_prev1             = 0.0;
+    double       dt_prev2             = 0.0;
+    bool         has_p_phys_mid_prev  = false;
+    double       p_mid_dt_prev        = 0.0;
+
+    // Row-packed SoA history per domain: row i occupies [3*ny] doubles:
+    //   [0..ny-1] = conv slot 0, [ny..2*ny-1] = conv slot 1, [2*ny..3*ny-1] = diff_prev1.
+    // Keeps all 3 history rows adjacent in L1/TLB while preserving unit stride for SIMD.
+    std::unordered_map<Domain2DUniform*, std::vector<double>>     hist_u_map, hist_v_map;
+    std::unordered_map<Domain2DUniform*, std::unique_ptr<field2>>       p_phys_mid_map;
+    std::unordered_map<Domain2DUniform*, std::unordered_map<LocationType, std::vector<double>>> p_phys_mid_buffer_map;
+    std::unordered_map<Domain2DUniform*, std::unique_ptr<field2>> p_step_delta_map;
 
     double dt;
     int    num_it;

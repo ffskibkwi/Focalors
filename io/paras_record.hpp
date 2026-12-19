@@ -4,6 +4,7 @@
 
 #include "base/non_copyable.h"
 #include <fstream>
+#include <iomanip>
 #include <unordered_map>
 
 namespace IO
@@ -40,6 +41,15 @@ namespace IO
         ParasRecord& record(std::string key, ValueType value)
         {
             outfile << key << delimiter << value << terminator << std::endl;
+            return *this;
+        }
+
+        template<typename ValueType>
+        ParasRecord& record_high_precision(std::string key, ValueType value, int precision = 16)
+        {
+            const std::streamsize old_prec = outfile.precision();
+            outfile << key << delimiter << std::setprecision(precision) << value << terminator << std::endl;
+            outfile.precision(old_prec);
             return *this;
         }
 

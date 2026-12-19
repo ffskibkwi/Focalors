@@ -52,6 +52,32 @@ public:
     void solveElectricPotential();
     void updateCurrentDensity();
     void applyLorentzForce();
+    bool computeLorentzAcceleration(std::unordered_map<Domain2DUniform*, field2*>& fx_map,
+                                    std::unordered_map<Domain2DUniform*, field2*>& fy_map) const;
+
+    bool   isBzZero() const { return m_Bz == 0.0; }
+    double getBx() const { return m_Bx; }
+    double getBy() const { return m_By; }
+    double getBz() const { return m_Bz; }
+    double getHa() const { return m_Ha; }
+    double getRe() const { return m_Re; }
+    double getBzZeroLorentzCoefU() const
+    {
+        return (m_Re != 0.0) ? (-0.5 * (m_Ha * m_Ha / m_Re) * m_By) : 0.0;
+    }
+    double getBzZeroLorentzCoefV() const
+    {
+        return (m_Re != 0.0) ? (0.5 * (m_Ha * m_Ha / m_Re) * m_Bx) : 0.0;
+    }
+    const field2* getJzField(Domain2DUniform* domain) const { return m_jzFieldMap.at(domain); }
+    const double* getJzXNegBuffer(Domain2DUniform* domain) const
+    {
+        return m_jzVar->buffer_map.at(domain).at(LocationType::XNegative);
+    }
+    const double* getJzYNegBuffer(Domain2DUniform* domain) const
+    {
+        return m_jzVar->buffer_map.at(domain).at(LocationType::YNegative);
+    }
 
 private:
     void phys_boundary_update_phi();

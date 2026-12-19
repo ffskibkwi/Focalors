@@ -585,6 +585,178 @@ void MHDModule2D::applyLorentzForce()
     }
 }
 
+bool MHDModule2D::computeLorentzAcceleration(std::unordered_map<Domain2DUniform*, field2*>& fx_map,
+                                             std::unordered_map<Domain2DUniform*, field2*>& fy_map) const
+{
+    if (!m_initialized)
+        throw std::runtime_error("MHDModule2D::computeLorentzAcceleration(): module not initialized");
+
+    if (m_Re == 0.0)
+        throw std::runtime_error("MHDModule2D::computeLorentzAcceleration(): Re is zero");
+
+    const double accel_coef = (m_Ha * m_Ha) / m_Re;
+    if (accel_coef == 0.0)
+        return false;
+
+    // Exact Bz == 0 fast path: Fx_u = -jz_on_u * By, Fy_v = jz_on_v * Bx
+    if (m_Bz == 0.0)
+    {
+        const double coef_u = -0.5 * accel_coef * m_By;
+        const double coef_v = 0.5 * accel_coef * m_Bx;
+        if (coef_u == 0.0 && coef_v == 0.0)
+            return false;
+
+        for (auto* domain : m_domains)
+        {
+            field2&       fx = *fx_map.at(domain);
+            field2&       fy = *fy_map.at(domain);
+            const field2& jz = *m_jzFieldMap.at(domain);
+
+            const int nx = domain->get_nx();
+            const int ny = domain->get_ny();
+
+            if (coef_u != 0.0)
+            {
+                const double* jz_xneg_buffer = m_jzVar->buffer_map.at(domain).at(LocationType::XNegative);
+                OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
+                for (int i = 0; i < nx; i++)
+                {
+                    if (i == 0)
+                    {
+                        for (int j = 0; j < ny; j++)
+                            fx(0, j) = coef_u * (jz_xneg_buffer[j] + jz(0, j));
+                    }
+                    else
+                    {
+                        for (int j = 0; j < ny; j++)
+                            fx(i, j) = coef_u * (jz(i - 1, j) + jz(i, j));
+                    }
+                }
+            }
+            else
+            {
+                fx.clear(0.0);
+            }
+
+            if (coef_v != 0.0)
+            {
+                const double* jz_yneg_buffer = m_jzVar->buffer_map.at(domain).at(LocationType::YNegative);
+                OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
+                for (int i = 0; i < nx; i++)
+                {
+                    fy(i, 0) = coef_v * (jz_yneg_buffer[i] + jz(i, 0));
+                    for (int j = 1; j < ny; j++)
+                        fy(i, j) = coef_v * (jz(i, j - 1) + jz(i, j));
+                }
+            }
+            else
+            {
+                fy.clear(0.0);
+            }
+        }
+        return true;
+    }
+
+    for (auto* domain : m_domains)
+    {
+        field2& fx = *fx_map.at(domain);
+        field2& fy = *fy_map.at(domain);
+
+        const field2& jx = *m_jxFieldMap.at(domain);
+        const field2& jy = *m_jyFieldMap.at(domain);
+        const field2& jz = *m_jzFieldMap.at(domain);
+
+        const int nx = domain->get_nx();
+        const int ny = domain->get_ny();
+
+        const auto& jx_bufs        = m_jxVar->buffer_map.at(domain);
+        double*     jx_xneg_buffer = jx_bufs.at(LocationType::XNegative);
+        double*     jx_xpos_buffer = jx_bufs.at(LocationType::XPositive);
+        double*     jx_yneg_buffer = jx_bufs.at(LocationType::YNegative);
+        double*     jx_ypos_buffer = jx_bufs.at(LocationType::YPositive);
+
+        const auto& jy_bufs        = m_jyVar->buffer_map.at(domain);
+        double*     jy_xneg_buffer = jy_bufs.at(LocationType::XNegative);
+        double*     jy_xpos_buffer = jy_bufs.at(LocationType::XPositive);
+        double*     jy_yneg_buffer = jy_bufs.at(LocationType::YNegative);
+        double*     jy_ypos_buffer = jy_bufs.at(LocationType::YPositive);
+
+        const auto&   jz_bufs        = m_jzVar->buffer_map.at(domain);
+        const double* jz_xneg_buffer = jz_bufs.at(LocationType::XNegative);
+        const double* jz_yneg_buffer = jz_bufs.at(LocationType::YNegative);
+
+        const auto   jx_corner_it        = m_jxVar->xpos_yneg_corner_map.find(domain);
+        const double jx_xpos_yneg_corner = (jx_corner_it != m_jxVar->xpos_yneg_corner_map.end()) ? jx_corner_it->second : 0.0;
+        const auto   jy_corner_it        = m_jyVar->xneg_ypos_corner_map.find(domain);
+        const double jy_xneg_ypos_corner = (jy_corner_it != m_jyVar->xneg_ypos_corner_map.end()) ? jy_corner_it->second : 0.0;
+
+        auto get_jx = [&](int i_idx, int j_idx) -> double {
+            return get_u_with_boundary(i_idx,
+                                       j_idx,
+                                       nx,
+                                       ny,
+                                       jx,
+                                       jx_xneg_buffer,
+                                       jx_xpos_buffer,
+                                       jx_yneg_buffer,
+                                       jx_ypos_buffer,
+                                       jx_xpos_yneg_corner);
+        };
+        auto get_jy = [&](int i_idx, int j_idx) -> double {
+            return get_v_with_boundary(i_idx,
+                                       j_idx,
+                                       nx,
+                                       ny,
+                                       jy,
+                                       jy_xneg_buffer,
+                                       jy_xpos_buffer,
+                                       jy_yneg_buffer,
+                                       jy_ypos_buffer,
+                                       jy_xneg_ypos_corner);
+        };
+        auto get_jz = [&](int i_idx, int j_idx) -> double {
+            if (i_idx < 0)
+            {
+                int jj = (j_idx < 0) ? 0 : (j_idx >= ny ? ny - 1 : j_idx);
+                return jz_xneg_buffer[jj];
+            }
+            if (j_idx < 0)
+            {
+                int ii = (i_idx < 0) ? 0 : (i_idx >= nx ? nx - 1 : i_idx);
+                return jz_yneg_buffer[ii];
+            }
+            int ii = (i_idx < 0) ? 0 : (i_idx >= nx ? nx - 1 : i_idx);
+            int jj = (j_idx < 0) ? 0 : (j_idx >= ny ? ny - 1 : j_idx);
+            return jz(ii, jj);
+        };
+
+        OPENMP_PARALLEL_FOR()
+        for (int i = 0; i < nx; i++)
+        {
+            for (int j = 0; j < ny; j++)
+            {
+                double jy_on_u = 0.25 * (get_jy(i - 1, j) + get_jy(i, j) + get_jy(i - 1, j + 1) + get_jy(i, j + 1));
+                double jz_on_u = 0.5 * (get_jz(i - 1, j) + get_jz(i, j));
+                double Fx_u    = jy_on_u * m_Bz - jz_on_u * m_By;
+                fx(i, j)       = accel_coef * Fx_u;
+            }
+        }
+
+        OPENMP_PARALLEL_FOR()
+        for (int i = 0; i < nx; i++)
+        {
+            for (int j = 0; j < ny; j++)
+            {
+                double jx_on_v = 0.25 * (get_jx(i, j - 1) + get_jx(i + 1, j - 1) + get_jx(i, j) + get_jx(i + 1, j));
+                double jz_on_v = 0.5 * (get_jz(i, j - 1) + get_jz(i, j));
+                double Fy_v    = jz_on_v * m_Bx - jx_on_v * m_Bz;
+                fy(i, j)       = accel_coef * Fy_v;
+            }
+        }
+    }
+    return true;
+}
+
 void MHDModule2D::buffer_update_jz_only()
 {
     for (auto& domain : m_domains)
