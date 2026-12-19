@@ -1,0 +1,49 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "sanitize",
+      "displayName": "Sanitize (ASan + UBSan + Assertions + Warnings)",
+      "description": "Out-of-bounds and UB test build in build_sanitize/ without affecting Hybrid or Release builds.",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build_sanitize",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "mpicxx",
+        "CMAKE_BUILD_TYPE": "Sanitize",
+        "FOCALORS_ENABLE_SANITIZERS": "ON",
+        "FOCALORS_ENABLE_STDLIB_ASSERTIONS": "ON",
+        "FOCALORS_ENABLE_WARNINGS": "ON",
+        "FOCALORS_SANITIZE_WITH_HYBRID": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "sanitize",
+      "configurePreset": "sanitize"
+    },
+    {
+      "name": "sanitize-tests",
+      "displayName": "Build CTest targets (case/tests/*)",
+      "configurePreset": "sanitize",
+      "targets": [
+        "focalors_tests"
+      ]
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "sanitize",
+      "displayName": "Run CTest under ASan + UBSan + Assertions",
+      "configurePreset": "sanitize",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

@@ -6,10 +6,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 set(CMAKE_CONFIGURATION_TYPES
-    Debug Hybrid PureMPI
+    Debug Hybrid PureMPI Sanitize
     CACHE STRING "Available build configurations" FORCE)
 
 set(CMAKE_CXX_FLAGS_DEBUG "-g -O0")
+set(CMAKE_CXX_FLAGS_SANITIZE "-g -O1")
 if(CMAKE_BUILD_TYPE STREQUAL "Hybrid")
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -g -O3 -DHYBRID -DNDEBUG")
 endif()
@@ -93,7 +94,66 @@ if(FOCALORS_ENABLE_AVX2_FMA)
     endif()
 endif()
 
+# Optional out-of-bounds / UB test instrumentation (OFF by default for Hybrid/PureMPI/Release/Debug)
+set(_focalors_default_check OFF)
+if(CMAKE_BUILD_TYPE STREQUAL "Sanitize")
+    set(_focalors_default_check ON)
+endif()
+
+option(FOCALORS_ENABLE_SANITIZERS "Enable ASan + UBSan checks" ${_focalors_default_check})
+option(FOCALORS_ENABLE_STDLIB_ASSERTIONS "Enable C++ standard library bounds/precondition assertions" ${_focalors_default_check})
+option(FOCALORS_ENABLE_WARNINGS "Enable high-signal compiler warnings" ${_focalors_default_check})
+option(FOCALORS_SANITIZE_WITH_HYBRID "Define HYBRID in Sanitize builds to exercise OpenMP loops" ON)
+
+if(CMAKE_BUILD_TYPE STREQUAL "Sanitize" AND FOCALORS_SANITIZE_WITH_HYBRID)
+    target_compile_definitions(Solver PUBLIC HYBRID)
+endif()
+
+if(FOCALORS_ENABLE_STDLIB_ASSERTIONS)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        target_compile_definitions(Solver PUBLIC _GLIBCXX_ASSERTIONS)
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        if(CMAKE_CXX_FLAGS MATCHES "-stdlib=libc\\+\\+")
+            target_compile_definitions(Solver PUBLIC _LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE)
+        else()
+            target_compile_definitions(Solver PUBLIC _GLIBCXX_ASSERTIONS)
+        endif()
+    endif()
+endif()
+
+if(FOCALORS_ENABLE_SANITIZERS)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT WIN32)
+        target_compile_options(Solver PUBLIC
+            -fsanitize=address,undefined
+            -fno-omit-frame-pointer
+            -fno-sanitize-recover=undefined
+        )
+        target_link_libraries(Solver PUBLIC
+            -fsanitize=address,undefined
+        )
+    else()
+        message(WARNING "FOCALORS_ENABLE_SANITIZERS is only configured for GNU/Clang on non-Windows platforms.")
+    endif()
+endif()
+
+if(FOCALORS_ENABLE_WARNINGS)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(Solver PUBLIC
+            -Wall
+            -Wextra
+            -Wnull-dereference
+            -Warray-bounds
+            -Wno-unused-variable
+            -Wno-unused-parameter
+            -Wno-sign-compare
+            $<$<CXX_COMPILER_ID:GNU>:-Wno-maybe-uninitialized>
+        )
+    endif()
+endif()
+
 # -----------------------------------------------------------------------------------------
+
+enable_testing()
 
 add_subdirectory(case)
 add_subdirectory(tools)

@@ -37,6 +37,8 @@ build/
 build_debug/
 build_hybrid/
 build_purempi/
+build_sanitize/
+build*/
 .vscode/
 
 *.user
@@ -46,9 +48,26 @@ build_purempi/
 *.pdb
 *.sln
 
-# Log file
+# Log and output directories
 *.log
 log_*
-
-result/
+log*/
+result*/
 temp/
+tmp/
+
+# Python caches
+__pycache__/
+.pytest_cache/
+
+# Independent companion repositories
+docs/
+scripts/
+Non-Newtonian-MHD-FLOW/
+
+# Local AI/agent tooling
+.agents/
+.claude/
+.roo/
+.roomodes
+AGENTS.md
