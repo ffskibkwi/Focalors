@@ -68,7 +68,7 @@ public:
         IO::read_number(para_map, "startup_t_end", startup_t_end);
         IO::read_number(para_map, "T_total", T_total);
         IO::read_number(para_map, "pv_output_step", pv_output_step);
-        IO::read_string(para_map, "time_scheme", time_scheme);
+        time_scheme_explicit = IO::read_string(para_map, "time_scheme", time_scheme);
         std::transform(time_scheme.begin(), time_scheme.end(), time_scheme.begin(), [](unsigned char c) {
             return static_cast<char>(std::tolower(c));
         });
@@ -78,7 +78,7 @@ public:
             time_scheme = "ab3_ab2";
         if (time_scheme != "fe" && time_scheme != "ab2" && time_scheme != "ab3_ab2")
             throw std::runtime_error("Unsupported time_scheme: " + time_scheme + " (supported: fe, ab2, ab3_ab2)");
-        IO::read_number(para_map, "incremental_pressure", incremental_pressure);
+        incremental_pressure_explicit = IO::read_number(para_map, "incremental_pressure", incremental_pressure);
         if (incremental_pressure != 0 && incremental_pressure != 1)
             throw std::runtime_error("incremental_pressure must be 0 or 1.");
 
@@ -148,9 +148,6 @@ public:
             .record("startup_t_end", startup_t_end)
             .record("T_total", T_total)
             .record("pv_output_step", pv_output_step)
-            .record("time_scheme", time_scheme)
-            .record("incremental_pressure", incremental_pressure)
-            .record("pressure_field_kind", std::string(incremental_pressure != 0 ? "p_phys" : "p_hat_dt"))
             .record("gmres_m", gmres_m)
             .record("gmres_tol", gmres_tol)
             .record("gmres_max_iter", gmres_max_iter)
@@ -221,8 +218,10 @@ public:
     double startup_t_end  = 0.0; // Optional startup segment end time. Disabled when <= 0.
     double T_total        = 105.0; // 70 * 1.5
     int    pv_output_step = 0;     // 循环输出时刻间隔步数 (0 表示使用 num_iterations/10)
-    std::string time_scheme          = "fe";
-    int         incremental_pressure = 0;
+    std::string time_scheme                   = "ab3_ab2";
+    int         incremental_pressure          = 1;
+    bool        time_scheme_explicit          = false;
+    bool        incremental_pressure_explicit = false;
 
     // Solver Settings
     int    gmres_m        = 20;

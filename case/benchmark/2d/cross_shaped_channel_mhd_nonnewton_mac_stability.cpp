@@ -1159,12 +1159,22 @@ int main(int argc, char* argv[])
     if (enable_scalar_transport && Pe <= 0.0)
         throw std::runtime_error("Scalar transport requires Re * Sc > 0");
 
-    const TimeScheme2D parsed_time_scheme = parse_time_scheme_2d(case_param.time_scheme);
+    TimeScheme2D parsed_time_scheme = parse_time_scheme_2d(case_param.time_scheme);
     if (parsed_time_scheme != TimeScheme2D::FE && enable_scalar_transport)
     {
-        std::cerr << "Error: Non-FE time_scheme requires Sc=0 because ScalarSolver2D remains explicit Forward Euler "
-                     "(got time_scheme=" << case_param.time_scheme << ", Sc=" << Sc << ")." << std::endl;
-        return 1;
+        if (case_param.time_scheme_explicit)
+        {
+            std::cerr << "Error: Non-FE time_scheme requires Sc=0 because ScalarSolver2D remains explicit Forward Euler "
+                         "(got time_scheme=" << case_param.time_scheme << ", Sc=" << Sc << ")." << std::endl;
+            return 1;
+        }
+        std::cerr << "[WARNING] Default time_scheme=" << case_param.time_scheme
+                  << " (incremental_pressure=" << case_param.incremental_pressure << ") is incompatible with Sc>0 (Sc="
+                  << Sc << ") because ScalarSolver2D remains explicit Forward Euler; "
+                  << "automatically falling back to time_scheme=fe, incremental_pressure=0 (p_hat_dt)." << std::endl;
+        case_param.time_scheme          = "fe";
+        case_param.incremental_pressure = 0;
+        parsed_time_scheme              = TimeScheme2D::FE;
     }
     const double diffusion_dt_factor =
         (parsed_time_scheme == TimeScheme2D::FE) ? EXPLICIT_DIFFUSION_DT_FACTOR_FE : EXPLICIT_DIFFUSION_DT_FACTOR_AB;
@@ -1351,6 +1361,9 @@ int main(int argc, char* argv[])
     if (should_record_paras)
     {
         case_param.paras_record.record("mhd_grid", std::string("mac"))
+            .record("time_scheme", case_param.time_scheme)
+            .record("incremental_pressure", case_param.incremental_pressure)
+            .record("pressure_field_kind", pressure_field_kind)
             .record("diffusion_dt_factor", diffusion_dt_factor)
             .record("dt", time_cfg.dt)
             .record_high_precision("dt_base", base_time_step_selection.selected_dt)
@@ -2007,7 +2020,6 @@ int main(int argc, char* argv[])
         case_param.paras_record.record("final_step", step)
             .record_high_precision("final_time", current_time)
             .record_high_precision("dt_last", last_dt)
-            .record("pressure_field_kind", pressure_field_kind)
             .record_high_precision("max_cfl_observed", max_cfl_observed)
             .record_high_precision("max_fo_observed", max_fo_observed)
             .record_high_precision("final_cfl", final_stab_nums.max_cfl)
