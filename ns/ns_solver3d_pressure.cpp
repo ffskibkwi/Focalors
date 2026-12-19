@@ -3,6 +3,14 @@
 
 #include <iomanip>
 
+namespace
+{
+    inline double seam_face_spacing_3d(double h_self, double h_adj)
+    {
+        return (h_self == h_adj) ? h_self : (0.5 * (h_self + h_adj));
+    }
+} // namespace
+
 void ConcatNSSolver3D::velocity_div_inner()
 {
     for (auto& domain : domains)
@@ -170,19 +178,28 @@ void ConcatNSSolver3D::add_pressure_gradient()
                     w(i, j, k) -= (p(i, j, k) - p(i, j, k - 1)) / hz;
 
         if (u_var->boundary_type_map[domain][LocationType::XNegative] == PDEBoundaryType::Adjacented)
+        {
+            const double hx_seam = seam_face_spacing_3d(hx, adjacency[domain][LocationType::XNegative]->hx);
             for (int j = 0; j < ny; j++)
                 for (int k = 0; k < nz; k++)
-                    u(0, j, k) -= (p(0, j, k) - p_buffer_xneg(j, k)) / hx;
+                    u(0, j, k) -= (p(0, j, k) - p_buffer_xneg(j, k)) / hx_seam;
+        }
 
         if (u_var->boundary_type_map[domain][LocationType::YNegative] == PDEBoundaryType::Adjacented)
+        {
+            const double hy_seam = seam_face_spacing_3d(hy, adjacency[domain][LocationType::YNegative]->hy);
             for (int i = 0; i < nx; i++)
                 for (int k = 0; k < nz; k++)
-                    v(i, 0, k) -= (p(i, 0, k) - p_buffer_yneg(i, k)) / hy;
+                    v(i, 0, k) -= (p(i, 0, k) - p_buffer_yneg(i, k)) / hy_seam;
+        }
 
         if (u_var->boundary_type_map[domain][LocationType::ZNegative] == PDEBoundaryType::Adjacented)
+        {
+            const double hz_seam = seam_face_spacing_3d(hz, adjacency[domain][LocationType::ZNegative]->hz);
             for (int i = 0; i < nx; i++)
                 for (int j = 0; j < ny; j++)
-                    w(i, j, 0) -= (p(i, j, 0) - p_buffer_zneg(i, j)) / hz;
+                    w(i, j, 0) -= (p(i, j, 0) - p_buffer_zneg(i, j)) / hz_seam;
+        }
     }
 }
 

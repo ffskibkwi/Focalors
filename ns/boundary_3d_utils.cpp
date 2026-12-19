@@ -389,16 +389,44 @@ double normalizeRhsForNeumannBc(const Variable3D&                               
         return *it->second;
     };
 
+    bool   uniformCellVol = true;
+    double refCellVol     = 0.0;
+    bool   hasRefVol      = false;
+    for (auto* domain : domains)
+    {
+        const double vol = domain->get_hx() * domain->get_hy() * domain->get_hz();
+        if (!hasRefVol)
+        {
+            refCellVol = vol;
+            hasRefVol  = true;
+        }
+        else if (vol != refCellVol)
+        {
+            uniformCellVol = false;
+            break;
+        }
+    }
+
     double totalSum  = 0.0;
+    double totalVol  = 0.0;
     size_t totalSize = 0;
     for (auto* domain : domains)
     {
         field3& f = requireField(domain);
-        totalSum += f.sum();
-        totalSize += static_cast<size_t>(f.get_size_n());
+        if (uniformCellVol)
+        {
+            totalSum += f.sum();
+            totalSize += static_cast<size_t>(f.get_size_n());
+        }
+        else
+        {
+            const double cellVol = domain->get_hx() * domain->get_hy() * domain->get_hz();
+            totalSum += f.sum() * cellVol;
+            totalVol += static_cast<double>(f.get_size_n()) * cellVol;
+        }
     }
 
-    if (totalSize == 0)
+    if (uniformCellVol ? (totalSize == 0) : (totalVol == 0.0))
         return 0.0;
 
     auto sumBoundaryBuffer = [](const field2& boundaryBuffer) -> double {
@@ -411,11 +439,9 @@ double normalizeRhsForNeumannBc(const Variable3D&                               
         return sum;
     };
 
-    // For pure Neumann Poisson problems, the solvability condition is:
-    //   sum(RHS_with_bc) == 0 (discrete orthogonality to constant nullspace).
-    // RHS_with_bc means the RHS after ConcatPoissonSolver3D::boundary_assembly()
-    // adds Neumann flux terms. We compensate this by including the same boundary
-    // contributions in the global mean.
+    // For pure Neumann Poisson problems, the finite-volume solvability condition is:
+    //   sum_D (hx_D * hy_D * hz_D) * sum(RHS_D + Neumann_bc_D) == 0.
+    // When all domains share identical cell volume, the cell volume cancels identically.
     double bcSum = 0.0;
     for (auto* domain : domains)
     {
@@ -445,21 +471,40 @@ double normalizeRhsForNeumannBc(const Variable3D&                               
         const auto zposType = typeMap.at(LocationType::ZPositive);
 
         // Neumann contributions follow ConcatPoissonSolver3D::boundary_assembly() sign conventions.
-        if (xnegType == PDEBoundaryType::Neumann)
-            bcSum += sumBoundaryBuffer(requireBoundaryBuffer(LocationType::XNegative)) / hx;
-        if (xposType == PDEBoundaryType::Neumann)
-            bcSum -= sumBoundaryBuffer(requireBoundaryBuffer(LocationType::XPositive)) / hx;
-        if (ynegType == PDEBoundaryType::Neumann)
-            bcSum += sumBoundaryBuffer(requireBoundaryBuffer(LocationType::YNegative)) / hy;
-        if (yposType == PDEBoundaryType::Neumann)
-            bcSum -= sumBoundaryBuffer(requireBoundaryBuffer(LocationType::YPositive)) / hy;
-        if (znegType == PDEBoundaryType::Neumann)
-            bcSum += sumBoundaryBuffer(requireBoundaryBuffer(LocationType::ZNegative)) / hz;
-        if (zposType == PDEBoundaryType::Neumann)
-            bcSum -= sumBoundaryBuffer(requireBoundaryBuffer(LocationType::ZPositive)) / hz;
+        if (uniformCellVol)
+        {
+            if (xnegType == PDEBoundaryType::Neumann)
+                bcSum += sumBoundaryBuffer(requireBoundaryBuffer(LocationType::XNegative)) / hx;
+            if (xposType == PDEBoundaryType::Neumann)
+                bcSum -= sumBoundaryBuffer(requireBoundaryBuffer(LocationType::XPositive)) / hx;
+            if (ynegType == PDEBoundaryType::Neumann)
+                bcSum += sumBoundaryBuffer(requireBoundaryBuffer(LocationType::YNegative)) / hy;
+            if (yposType == PDEBoundaryType::Neumann)
+                bcSum -= sumBoundaryBuffer(requireBoundaryBuffer(LocationType::YPositive)) / hy;
+            if (znegType == PDEBoundaryType::Neumann)
+                bcSum += sumBoundaryBuffer(requireBoundaryBuffer(LocationType::ZNegative)) / hz;
+            if (zposType == PDEBoundaryType::Neumann)
+                bcSum -= sumBoundaryBuffer(requireBoundaryBuffer(LocationType::ZPositive)) / hz;
+        }
+        else
+        {
+            if (xnegType == PDEBoundaryType::Neumann)
+                bcSum += sumBoundaryBuffer(requireBoundaryBuffer(LocationType::XNegative)) * (hy * hz);
+            if (xposType == PDEBoundaryType::Neumann)
+                bcSum -= sumBoundaryBuffer(requireBoundaryBuffer(LocationType::XPositive)) * (hy * hz);
+            if (ynegType == PDEBoundaryType::Neumann)
+                bcSum += sumBoundaryBuffer(requireBoundaryBuffer(LocationType::YNegative)) * (hx * hz);
+            if (yposType == PDEBoundaryType::Neumann)
+                bcSum -= sumBoundaryBuffer(requireBoundaryBuffer(LocationType::YPositive)) * (hx * hz);
+            if (znegType == PDEBoundaryType::Neumann)
+                bcSum += sumBoundaryBuffer(requireBoundaryBuffer(LocationType::ZNegative)) * (hx * hy);
+            if (zposType == PDEBoundaryType::Neumann)
+                bcSum -= sumBoundaryBuffer(requireBoundaryBuffer(LocationType::ZPositive)) * (hx * hy);
+        }
     }
 
-    const double mean = (totalSum + bcSum) / static_cast<double>(totalSize);
+    const double mean =
+        uniformCellVol ? ((totalSum + bcSum) / static_cast<double>(totalSize)) : ((totalSum + bcSum) / totalVol);
 
     for (auto* domain : domains)
     {
