@@ -639,36 +639,16 @@ int main(int argc, char* argv[])
     // ========== Phi boundary conditions ==========
     if (enable_mhd)
     {
-        // Default: Neumann (zero gradient) for all physical boundaries (walls)
+        // Neumann (zero normal gradient) on all physical boundaries (walls and openings)
         for (auto* d : domains)
         {
             for (auto loc : dirs)
             {
                 if (is_adjacented(d, loc))
                     continue; // skip internal connections (Adjacented is set by set_geometry)
-                // Set Neumann BC for walls
                 set_neumann_zero(phi, d, loc);
             }
         }
-
-        // Inlet Dirichlet: A1 XNegative, phi = 0
-        phi.set_boundary_type(&A1, LocationType::XNegative, PDEBoundaryType::Dirichlet);
-        phi.set_boundary_value(&A1, LocationType::XNegative, 0.0);
-        phi.has_boundary_value_map[&A1][LocationType::XNegative] = true;
-
-        // Inlet Dirichlet: A3 XPositive, phi = 0
-        phi.set_boundary_type(&A3, LocationType::XPositive, PDEBoundaryType::Dirichlet);
-        phi.set_boundary_value(&A3, LocationType::XPositive, 0.0);
-        phi.has_boundary_value_map[&A3][LocationType::XPositive] = true;
-
-        // Outlets Dirichlet: A4 YNegative, A5 YPositive, phi = 0
-        phi.set_boundary_type(&A4, LocationType::YNegative, PDEBoundaryType::Dirichlet);
-        phi.set_boundary_value(&A4, LocationType::YNegative, 0.0);
-        phi.has_boundary_value_map[&A4][LocationType::YNegative] = true;
-
-        phi.set_boundary_type(&A5, LocationType::YPositive, PDEBoundaryType::Dirichlet);
-        phi.set_boundary_value(&A5, LocationType::YPositive, 0.0);
-        phi.has_boundary_value_map[&A5][LocationType::YPositive] = true;
     }
 
     if (enable_scalar_transport)

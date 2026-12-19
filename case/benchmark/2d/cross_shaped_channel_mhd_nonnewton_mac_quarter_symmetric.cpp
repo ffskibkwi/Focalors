@@ -180,6 +180,24 @@ namespace
 
     double compute_relative_field_update(Variable2D& variable, std::unordered_map<Domain2DUniform*, field2>& previous)
     {
+        bool   uniform_cell_area = true;
+        double ref_area          = 0.0;
+        bool   has_ref_area      = false;
+        for (auto* domain : variable.geometry->domains)
+        {
+            const double area = domain->get_hx() * domain->get_hy();
+            if (!has_ref_area)
+            {
+                ref_area     = area;
+                has_ref_area = true;
+            }
+            else if (area != ref_area)
+            {
+                uniform_cell_area = false;
+                break;
+            }
+        }
+
         double diff_sq = 0.0;
         double norm_sq = 0.0;
         for (auto* domain : variable.geometry->domains)
@@ -187,8 +205,17 @@ namespace
             field2& current = *variable.field_map.at(domain);
             field2& prior   = previous.at(domain);
             field2  diff    = current - prior;
-            diff_sq += diff.squared_sum();
-            norm_sq += current.squared_sum();
+            if (uniform_cell_area)
+            {
+                diff_sq += diff.squared_sum();
+                norm_sq += current.squared_sum();
+            }
+            else
+            {
+                const double cell_area = domain->get_hx() * domain->get_hy();
+                diff_sq += diff.squared_sum() * cell_area;
+                norm_sq += current.squared_sum() * cell_area;
+            }
         }
         return std::sqrt(diff_sq / std::max(norm_sq, SMALL_NUMBER));
     }
@@ -415,15 +442,6 @@ int main(int argc, char* argv[])
     set_neumann_zero(u, &A5, LocationType::YPositive);
     set_neumann_zero(v, &A5, LocationType::YPositive);
 
-    if (enable_mhd)
-    {
-        phi.set_boundary_type(&A3, LocationType::XPositive, PDEBoundaryType::Dirichlet);
-        phi.set_boundary_value(&A3, LocationType::XPositive, 0.0);
-        phi.has_boundary_value_map[&A3][LocationType::XPositive] = true;
-        phi.set_boundary_type(&A5, LocationType::YPositive, PDEBoundaryType::Dirichlet);
-        phi.set_boundary_value(&A5, LocationType::YPositive, 0.0);
-        phi.has_boundary_value_map[&A5][LocationType::YPositive] = true;
-    }
     if (enable_scalar_transport)
     {
         c.set_boundary_type(&A3, LocationType::XPositive, PDEBoundaryType::Dirichlet);

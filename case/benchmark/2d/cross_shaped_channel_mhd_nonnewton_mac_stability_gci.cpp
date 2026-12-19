@@ -1807,19 +1807,6 @@ int main(int argc, char* argv[])
                 set_neumann_zero(phi, d, loc);
             }
         }
-
-        phi.set_boundary_type(&A1, LocationType::XNegative, PDEBoundaryType::Dirichlet);
-        phi.set_boundary_value(&A1, LocationType::XNegative, 0.0);
-        phi.has_boundary_value_map[&A1][LocationType::XNegative] = true;
-        phi.set_boundary_type(&A3, LocationType::XPositive, PDEBoundaryType::Dirichlet);
-        phi.set_boundary_value(&A3, LocationType::XPositive, 0.0);
-        phi.has_boundary_value_map[&A3][LocationType::XPositive] = true;
-        phi.set_boundary_type(&A4, LocationType::YNegative, PDEBoundaryType::Dirichlet);
-        phi.set_boundary_value(&A4, LocationType::YNegative, 0.0);
-        phi.has_boundary_value_map[&A4][LocationType::YNegative] = true;
-        phi.set_boundary_type(&A5, LocationType::YPositive, PDEBoundaryType::Dirichlet);
-        phi.set_boundary_value(&A5, LocationType::YPositive, 0.0);
-        phi.has_boundary_value_map[&A5][LocationType::YPositive] = true;
     }
 
     if (enable_scalar_transport)
