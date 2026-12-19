@@ -1715,6 +1715,612 @@ namespace
             tracker.record("S5c: 5-step Bz=1 corr_iter=2 1x2 max|dv|", max_dv <= 1.0e-7, max_dv, 1.0e-7);
         }
     }
+
+    // =========================================================================
+    // Suite 6: Tier 3 P0 Time Integration (AB3_AB2 / AB2) & Incremental Pressure
+    // =========================================================================
+    double compute_harness_max_div(const MultiDomainHarness& h)
+    {
+        double max_div = 0.0;
+        for (auto* d : h.domains)
+        {
+            const field2& u          = *h.u_fields.at(d);
+            const field2& v          = *h.v_fields.at(d);
+            const double* u_xpos_buf = h.u_var.buffer_map.at(d).at(LocationType::XPositive);
+            const double* v_ypos_buf = h.v_var.buffer_map.at(d).at(LocationType::YPositive);
+            const int     nx         = d->get_nx();
+            const int     ny         = d->get_ny();
+            const double  hx         = d->get_hx();
+            const double  hy         = d->get_hy();
+            for (int i = 0; i < nx; ++i)
+            {
+                for (int j = 0; j < ny; ++j)
+                {
+                    const double ur  = (i + 1 < nx) ? u(i + 1, j) : u_xpos_buf[j];
+                    const double vt  = (j + 1 < ny) ? v(i, j + 1) : v_ypos_buf[i];
+                    const double div = (ur - u(i, j)) / hx + (vt - v(i, j)) / hy;
+                    max_div          = std::max(max_div, std::abs(div));
+                }
+            }
+        }
+        return max_div;
+    }
+
+    struct Snapshot2D
+    {
+        std::vector<field2> u;
+        std::vector<field2> v;
+        std::vector<field2> p;
+        double              max_div = 0.0;
+        double              dt_last = 0.0;
+    };
+
+    struct ErrorNorms2D
+    {
+        double u_l2     = 0.0;
+        double u_linf   = 0.0;
+        double v_l2     = 0.0;
+        double v_linf   = 0.0;
+        double p_l2     = 0.0;
+        double p_linf   = 0.0;
+        double p_int_l2 = 0.0;
+    };
+
+    ErrorNorms2D compute_snapshot_diff(const Snapshot2D& a, const Snapshot2D& b, bool remove_p_mean)
+    {
+        ErrorNorms2D err;
+        double       p_diff_sum   = 0.0;
+        long long    p_diff_count = 0;
+        if (remove_p_mean)
+        {
+            for (std::size_t d = 0; d < a.p.size(); ++d)
+            {
+                const int nx = a.p[d].get_nx();
+                const int ny = a.p[d].get_ny();
+                for (int i = 0; i < nx; ++i)
+                    for (int j = 0; j < ny; ++j)
+                        p_diff_sum += (a.p[d](i, j) - b.p[d](i, j));
+                p_diff_count += static_cast<long long>(nx) * ny;
+            }
+        }
+        const double p_shift = (remove_p_mean && p_diff_count > 0) ? (p_diff_sum / static_cast<double>(p_diff_count)) : 0.0;
+
+        double    u_sq = 0.0, v_sq = 0.0, p_sq = 0.0, p_int_sq = 0.0;
+        long long u_cnt = 0, v_cnt = 0, p_cnt = 0, p_int_cnt = 0;
+
+        for (std::size_t d = 0; d < a.u.size(); ++d)
+        {
+            const int nx = a.u[d].get_nx();
+            const int ny = a.u[d].get_ny();
+            for (int i = 0; i < nx; ++i)
+            {
+                for (int j = 0; j < ny; ++j)
+                {
+                    const double du = std::abs(a.u[d](i, j) - b.u[d](i, j));
+                    const double dv = std::abs(a.v[d](i, j) - b.v[d](i, j));
+                    const double dp = std::abs((a.p[d](i, j) - b.p[d](i, j)) - p_shift);
+                    u_sq += du * du;
+                    v_sq += dv * dv;
+                    p_sq += dp * dp;
+                    err.u_linf = std::max(err.u_linf, du);
+                    err.v_linf = std::max(err.v_linf, dv);
+                    err.p_linf = std::max(err.p_linf, dp);
+                    ++u_cnt;
+                    ++v_cnt;
+                    ++p_cnt;
+                    if (j >= 2 && j < ny - 2)
+                    {
+                        p_int_sq += dp * dp;
+                        ++p_int_cnt;
+                    }
+                }
+            }
+        }
+        err.u_l2     = std::sqrt(u_sq / std::max<long long>(u_cnt, 1));
+        err.v_l2     = std::sqrt(v_sq / std::max<long long>(v_cnt, 1));
+        err.p_l2     = std::sqrt(p_sq / std::max<long long>(p_cnt, 1));
+        err.p_int_l2 = std::sqrt(p_int_sq / std::max<long long>(p_int_cnt, 1));
+        return err;
+    }
+
+    void run_suite_6_time_integration_and_ipc(const CarreauParams& cp, bool enable_mhd, CheckTracker& tracker)
+    {
+        std::cout << "\n=== Suite 6: Tier 3 P0 Time Integration (AB3_AB2/AB2) & Incremental Pressure ===\n";
+
+        // -----------------------------------------------------------------
+        // S6a: Unsteady Analytical Taylor-Green Vortex on [0, pi] x [0, pi]
+        //      3-level dt refinement (dt, dt/2, dt/4) with proportional
+        //      truncated dt_last = 0.37 * dt_base, exact BCs on all 4 walls
+        // -----------------------------------------------------------------
+        {
+            const int    N     = 32;
+            const double L_box = kPi;
+            const double nu_tg = 0.05;
+            const double T_end = 0.20;
+
+            auto tg_u = [nu_tg](double x, double y, double t) {
+                return std::sin(x) * std::cos(y) * std::exp(-2.0 * nu_tg * t);
+            };
+            auto tg_v = [nu_tg](double x, double y, double t) {
+                return -std::cos(x) * std::sin(y) * std::exp(-2.0 * nu_tg * t);
+            };
+            auto tg_p = [nu_tg](double x, double y, double t) {
+                return 0.25 * (std::cos(2.0 * x) + std::cos(2.0 * y)) * std::exp(-4.0 * nu_tg * t);
+            };
+
+            auto run_tg = [&](TimeScheme2D scheme, bool inc_p, int n_base_steps, bool init_exact_p0) -> Snapshot2D {
+                EnvironmentConfig& env_cfg     = EnvironmentConfig::Get();
+                PhysicsConfig&     physics_cfg = PhysicsConfig::Get();
+                env_cfg.showGmresRes           = false;
+                env_cfg.showCurrentStep        = false;
+                physics_cfg.set_Re(1.0 / nu_tg);
+                physics_cfg.set_nu(nu_tg);
+                physics_cfg.set_model_type(0);
+                physics_cfg.use_dimensionless_viscosity = false;
+                physics_cfg.set_enable_mhd(false);
+                physics_cfg.set_Ha(0.0);
+
+                MultiDomainHarness h;
+                auto*              S = h.add_domain(N, N, L_box, L_box, "S");
+                h.geometry.add_domain(S);
+                h.geometry.axis(S, LocationType::XNegative);
+                h.geometry.axis(S, LocationType::YNegative);
+                h.finalize_geometry_and_fields();
+
+                // Free-slip symmetry BCs exact for Taylor-Green on [0, pi]^2
+                set_dirichlet(h.u_var, S, LocationType::XNegative, 0.0);
+                set_dirichlet(h.u_var, S, LocationType::XPositive, 0.0);
+                set_neumann(h.u_var, S, LocationType::YNegative, 0.0);
+                set_neumann(h.u_var, S, LocationType::YPositive, 0.0);
+
+                set_neumann(h.v_var, S, LocationType::XNegative, 0.0);
+                set_neumann(h.v_var, S, LocationType::XPositive, 0.0);
+                set_dirichlet(h.v_var, S, LocationType::YNegative, 0.0);
+                set_dirichlet(h.v_var, S, LocationType::YPositive, 0.0);
+
+                for (auto loc : {LocationType::XNegative, LocationType::XPositive, LocationType::YNegative, LocationType::YPositive})
+                    set_neumann(h.p_var, S, loc, 0.0);
+
+                const double dt_base = T_end / static_cast<double>(n_base_steps);
+                TimeAdvancingConfig::Get().set_dt(dt_base);
+                TimeAdvancingConfig::Get().set_corr_iter(1);
+                h.clear_all(nu_tg);
+                h.init_solvers(false, 1.0e-15);
+                h.ns_solver->set_time_scheme(scheme);
+                h.ns_solver->set_incremental_pressure(inc_p);
+
+                h.populate_velocity([&](double x, double y) { return tg_u(x, y, 0.0); },
+                                    [&](double x, double y) { return tg_v(x, y, 0.0); });
+                if (inc_p && init_exact_p0)
+                {
+                    field2&      pf = *h.p_fields[S];
+                    const double hx = S->get_hx();
+                    const double hy = S->get_hy();
+                    for (int i = 0; i < N; ++i)
+                        for (int j = 0; j < N; ++j)
+                            pf(i, j) = tg_p((i + 0.5) * hx, (j + 0.5) * hy, 0.0);
+                    h.ns_solver->init_physical_pressure_from_p_var(1.0);
+                }
+                h.ns_solver->phys_boundary_update();
+                h.ns_solver->nondiag_shared_boundary_update();
+                h.ns_solver->diag_shared_boundary_update();
+
+                // Build schedule with (n_base_steps - 1) full steps + two unequal final steps (0.63*dt, 0.37*dt)
+                // summing to exact T_end so every refinement level exercises variable-step weights & truncated dt_last.
+                std::vector<double> step_dts;
+                step_dts.reserve(static_cast<std::size_t>(n_base_steps + 1));
+                for (int s = 0; s < n_base_steps - 1; ++s)
+                    step_dts.push_back(dt_base);
+                step_dts.push_back(0.63 * dt_base);
+                step_dts.push_back(0.37 * dt_base);
+
+                Snapshot2D snap;
+                double     dt_last    = dt_base;
+                double     max_div_st = 0.0;
+
+                for (double dt_step : step_dts)
+                {
+                    TimeAdvancingConfig::Get().set_dt(dt_step);
+                    h.ns_solver->setTimeStep(dt_step);
+                    h.ns_solver->solve_nonnewton();
+                    dt_last    = dt_step;
+                    max_div_st = std::max(max_div_st, compute_harness_max_div(h));
+                }
+
+                snap.max_div = max_div_st;
+                snap.dt_last = dt_last;
+                snap.u.push_back(*h.u_fields[S]);
+                snap.v.push_back(*h.v_fields[S]);
+                field2 p_phys = *h.p_fields[S];
+                if (!inc_p)
+                    p_phys *= (1.0 / dt_last);
+                snap.p.push_back(std::move(p_phys));
+                return snap;
+            };
+
+            const std::array<int, 3> n_steps = {20, 40, 80}; // dt_base = 0.01, 0.005, 0.0025
+            const Snapshot2D         ref     = run_tg(TimeScheme2D::AB3_AB2, true, 640, true);
+
+            // Continuous exact snapshot at T_end for direct analytical verification
+            Snapshot2D exact_snap;
+            {
+                const double hx = L_box / N;
+                const double hy = L_box / N;
+                field2       uf(N, N, "u_ex");
+                field2       vf(N, N, "v_ex");
+                field2       pf(N, N, "p_ex");
+                for (int i = 0; i < N; ++i)
+                {
+                    for (int j = 0; j < N; ++j)
+                    {
+                        uf(i, j) = tg_u(i * hx, (j + 0.5) * hy, T_end);
+                        vf(i, j) = tg_v((i + 0.5) * hx, j * hy, T_end);
+                        pf(i, j) = tg_p((i + 0.5) * hx, (j + 0.5) * hy, T_end);
+                    }
+                }
+                exact_snap.u.push_back(std::move(uf));
+                exact_snap.v.push_back(std::move(vf));
+                exact_snap.p.push_back(std::move(pf));
+            }
+
+            std::array<ErrorNorms2D, 3> err_t3, err_fe;
+            double                      max_div_t3 = 0.0;
+            for (int k = 0; k < 3; ++k)
+            {
+                const Snapshot2D s_t3 = run_tg(TimeScheme2D::AB3_AB2, true, n_steps[k], true);
+                const Snapshot2D s_fe = run_tg(TimeScheme2D::FE, false, n_steps[k], false);
+                err_t3[k]             = compute_snapshot_diff(s_t3, ref, true);
+                err_fe[k]             = compute_snapshot_diff(s_fe, ref, true);
+                max_div_t3            = std::max(max_div_t3, s_t3.max_div);
+            }
+            const ErrorNorms2D anal_t3_finest = compute_snapshot_diff(ref, exact_snap, true);
+
+            const double ord_u_t3 = std::log2(err_t3[1].u_l2 / err_t3[2].u_l2);
+            const double ord_v_t3 = std::log2(err_t3[1].v_l2 / err_t3[2].v_l2);
+            const double ord_p_l2 = std::log2(err_t3[1].p_l2 / err_t3[2].p_l2);
+            const double ord_p_li = std::log2(err_t3[1].p_linf / err_t3[2].p_linf);
+            const double ord_p_fe = std::log2(err_fe[1].p_l2 / err_fe[2].p_l2);
+
+            std::cout << "  [INFO] S6a TG analytical (truncated dt_last=0.37*dt_base, T=" << T_end << ")\n";
+            for (int k = 0; k < 3; ++k)
+            {
+                const double dt_b = T_end / static_cast<double>(n_steps[k]);
+                std::cout << "    dt=" << std::scientific << std::setprecision(4) << dt_b
+                          << " | T3(ab3_ab2+inc) u_L2=" << err_t3[k].u_l2 << " v_L2=" << err_t3[k].v_l2
+                          << " p_L2=" << err_t3[k].p_l2 << " p_Linf=" << err_t3[k].p_linf
+                          << " | FE(fe+noninc) u_L2=" << err_fe[k].u_l2 << " p_L2=" << err_fe[k].p_l2 << "\n";
+            }
+            std::cout << "    T3 orders (dt/2->dt/4): u=" << std::fixed << std::setprecision(3) << ord_u_t3
+                      << " v=" << ord_v_t3 << " p_L2=" << ord_p_l2 << " p_Linf=" << ord_p_li
+                      << " | FE p_L2=" << ord_p_fe << "\n";
+            std::cout << "    Direct vs continuous exact TG (N=32): u_L2=" << std::scientific << anal_t3_finest.u_l2
+                      << " p_L2=" << anal_t3_finest.p_l2 << "\n";
+
+            tracker.record("S6a: TG ab3_ab2+inc u temporal order in [1.9,2.1]",
+                           ord_u_t3 >= 1.9 && ord_u_t3 <= 2.1,
+                           ord_u_t3,
+                           2.0);
+            tracker.record("S6a: TG ab3_ab2+inc v temporal order in [1.9,2.1]",
+                           ord_v_t3 >= 1.9 && ord_v_t3 <= 2.1,
+                           ord_v_t3,
+                           2.0);
+            tracker.record("S6a: TG ab3_ab2+inc p_L2 temporal order in [1.9,2.1]",
+                           ord_p_l2 >= 1.9 && ord_p_l2 <= 2.1,
+                           ord_p_l2,
+                           2.0);
+            tracker.record("S6a: TG ab3_ab2+inc p_Linf temporal order in [1.9,2.1]",
+                           ord_p_li >= 1.9 && ord_p_li <= 2.1,
+                           ord_p_li,
+                           2.0);
+            tracker.record("S6a: TG ab3_ab2+inc p order > FE+noninc order",
+                           ord_p_l2 > ord_p_fe + 0.5,
+                           ord_p_l2 - ord_p_fe,
+                           0.5);
+            tracker.record("S6a: TG ab3_ab2+inc all-step max|div u| < 1e-12", max_div_t3 < 1.0e-12, max_div_t3, 1.0e-12);
+        }
+
+        // -----------------------------------------------------------------
+        // S6b: Unsteady Non-Newtonian Carreau + MHD + No-Slip Walls (dp/dn != 0)
+        //      + Startup-to-Base dt switch + Proportional Truncated dt_last
+        //      on 2-Domain Split [0, 2] x [0, 1]
+        // -----------------------------------------------------------------
+        {
+            const int     nx_l        = 16;
+            const int     nx_r        = 16;
+            const int     ny          = 16;
+            const double  lx_d        = 1.0;
+            const double  ly_d        = 1.0;
+            const double  T_end       = 0.08;
+            CarreauParams cp_unsteady = cp;
+            cp_unsteady.Re            = 200.0;
+
+            auto run_carreau_mhd_box = [&](TimeScheme2D scheme, bool inc_p, int n_base_steps) -> Snapshot2D {
+                configure_physics(cp_unsteady, enable_mhd, 5.0, 0.0, 1.0, 0.0);
+
+                MultiDomainHarness h;
+                auto*              L = h.add_domain(nx_l, ny, lx_d, ly_d, "L");
+                auto*              R = h.add_domain(nx_r, ny, lx_d, ly_d, "R");
+                h.geometry.connect(L, LocationType::XPositive, R);
+                h.geometry.axis(L, LocationType::XNegative);
+                h.geometry.axis(L, LocationType::YNegative);
+                h.finalize_geometry_and_fields();
+
+                // Homogeneous no-slip walls (u=v=0) on all 4 sides -> smooth compatible IC,
+                // strong shear-thinning Carreau viscosity variation, and non-zero dp/dn on walls.
+                for (auto* d : h.domains)
+                {
+                    for (auto loc : {LocationType::XNegative, LocationType::XPositive, LocationType::YNegative, LocationType::YPositive})
+                    {
+                        if (h.is_adjacent(d, loc))
+                            continue;
+                        set_dirichlet(h.u_var, d, loc, 0.0);
+                        set_dirichlet(h.v_var, d, loc, 0.0);
+                        set_neumann(h.p_var, d, loc, 0.0);
+                        set_neumann(h.phi_var, d, loc, 0.0);
+                    }
+                }
+
+                const double dt_base    = T_end / static_cast<double>(n_base_steps);
+                const double dt_startup = 0.5 * dt_base;
+                TimeAdvancingConfig::Get().set_dt(dt_startup);
+                TimeAdvancingConfig::Get().set_corr_iter(1);
+                h.clear_all(0.0);
+                h.init_solvers(enable_mhd, 1.0e-15);
+                h.ns_solver->set_time_scheme(scheme);
+                h.ns_solver->set_incremental_pressure(inc_p);
+
+                // Smooth discretely divergence-free initial condition compatible with u=v=0 walls:
+                // exact MAC curl of psi(x,y) = A * sin^2(pi*x/2) * sin^2(pi*y) * (1 + 0.4*y + 0.25*x)
+                auto psi_fn = [](double x, double y) {
+                    const double sx = std::sin(0.5 * kPi * x);
+                    const double sy = std::sin(kPi * y);
+                    return 0.20 * (sx * sx) * (sy * sy) * (1.0 + 0.4 * y + 0.25 * x);
+                };
+                for (auto* d : h.domains)
+                {
+                    field2&      uf = *h.u_fields[d];
+                    field2&      vf = *h.v_fields[d];
+                    const double hx = d->get_hx();
+                    const double hy = d->get_hy();
+                    const double ox = d->get_offset_x();
+                    const double oy = d->get_offset_y();
+                    for (int i = 0; i < d->get_nx(); ++i)
+                    {
+                        for (int j = 0; j < d->get_ny(); ++j)
+                        {
+                            const double x0 = ox + static_cast<double>(i) * hx;
+                            const double y0 = oy + static_cast<double>(j) * hy;
+                            uf(i, j)        = (psi_fn(x0, y0 + hy) - psi_fn(x0, y0)) / hy;
+                            vf(i, j)        = -(psi_fn(x0 + hx, y0) - psi_fn(x0, y0)) / hx;
+                        }
+                    }
+                }
+                h.ns_solver->phys_boundary_update();
+                h.ns_solver->nondiag_shared_boundary_update();
+                h.ns_solver->diag_shared_boundary_update();
+
+                // Schedule: 4 startup steps of 0.5*dt_base (= 2*dt_base), then (n_base_steps - 3) steps of dt_base,
+                // then 0.63*dt_base + 0.37*dt_base (= 1*dt_base) -> exact T_end with startup switch + truncated dt_last!
+                std::vector<double> step_dts;
+                for (int s = 0; s < 4; ++s)
+                    step_dts.push_back(dt_startup);
+                for (int s = 0; s < n_base_steps - 3; ++s)
+                    step_dts.push_back(dt_base);
+                step_dts.push_back(0.63 * dt_base);
+                step_dts.push_back(0.37 * dt_base);
+
+                Snapshot2D snap;
+                double     dt_last    = dt_startup;
+                double     max_div_st = 0.0;
+
+                for (double dt_step : step_dts)
+                {
+                    TimeAdvancingConfig::Get().set_dt(dt_step);
+                    h.ns_solver->setTimeStep(dt_step);
+                    h.ns_solver->solve_nonnewton();
+                    dt_last    = dt_step;
+                    max_div_st = std::max(max_div_st, compute_harness_max_div(h));
+                }
+
+                // Sanity check CFL/Fo monitor on the active solver
+                const FlowStabilityNumbers stab = h.ns_solver->compute_cfl_fo_numbers();
+                if (!(stab.max_cfl > 0.0 && std::isfinite(stab.max_cfl) && stab.max_fo > 0.0 &&
+                      std::isfinite(stab.max_fo) && stab.max_mu > 0.0))
+                {
+                    throw std::runtime_error("S6b: invalid CFL/Fo numbers reported by compute_cfl_fo_numbers()");
+                }
+
+                snap.max_div = max_div_st;
+                snap.dt_last = dt_last;
+                for (auto* d : h.domains)
+                {
+                    snap.u.push_back(*h.u_fields[d]);
+                    snap.v.push_back(*h.v_fields[d]);
+                    field2 p_phys = *h.p_fields[d];
+                    if (!inc_p)
+                        p_phys *= (1.0 / dt_last);
+                    snap.p.push_back(std::move(p_phys));
+                }
+                return snap;
+            };
+
+            const std::array<int, 3> n_steps = {20, 40, 80}; // dt_base = 0.004, 0.002, 0.001
+            const Snapshot2D         ref     = run_carreau_mhd_box(TimeScheme2D::AB3_AB2, true, 640);
+
+            std::array<ErrorNorms2D, 3> err_t3, err_ab2, err_noninc, err_fe;
+            double                      max_div_t3  = 0.0;
+            double                      max_div_ab2 = 0.0;
+            for (int k = 0; k < 3; ++k)
+            {
+                const Snapshot2D s_t3     = run_carreau_mhd_box(TimeScheme2D::AB3_AB2, true, n_steps[k]);
+                const Snapshot2D s_ab2    = run_carreau_mhd_box(TimeScheme2D::AB2, true, n_steps[k]);
+                const Snapshot2D s_noninc = run_carreau_mhd_box(TimeScheme2D::AB3_AB2, false, n_steps[k]);
+                const Snapshot2D s_fe     = run_carreau_mhd_box(TimeScheme2D::FE, false, n_steps[k]);
+                err_t3[k]                 = compute_snapshot_diff(s_t3, ref, true);
+                err_ab2[k]                = compute_snapshot_diff(s_ab2, ref, true);
+                err_noninc[k]             = compute_snapshot_diff(s_noninc, ref, true);
+                err_fe[k]                 = compute_snapshot_diff(s_fe, ref, true);
+                max_div_t3                = std::max(max_div_t3, s_t3.max_div);
+                max_div_ab2               = std::max(max_div_ab2, s_ab2.max_div);
+            }
+
+            const double ord_u_t3     = std::log2(err_t3[1].u_l2 / err_t3[2].u_l2);
+            const double ord_v_t3     = std::log2(err_t3[1].v_l2 / err_t3[2].v_l2);
+            const double ord_p_l2_t3  = std::log2(err_t3[1].p_l2 / err_t3[2].p_l2);
+            const double ord_p_li_t3  = std::log2(err_t3[1].p_linf / err_t3[2].p_linf);
+            const double ord_p_int_t3 = std::log2(err_t3[1].p_int_l2 / err_t3[2].p_int_l2);
+            const double ord_u_ab2    = std::log2(err_ab2[1].u_l2 / err_ab2[2].u_l2);
+            const double ord_v_ab2    = std::log2(err_ab2[1].v_l2 / err_ab2[2].v_l2);
+            const double ord_p_l2_ab2 = std::log2(err_ab2[1].p_l2 / err_ab2[2].p_l2);
+            const double ord_p_noninc = std::log2(err_noninc[1].p_l2 / err_noninc[2].p_l2);
+            const double ord_p_fe     = std::log2(err_fe[1].p_l2 / err_fe[2].p_l2);
+
+            std::cout << "  [INFO] S6b Carreau+MHD 2-dom no-slip box (startup switch + truncated dt_last=0.37*dt_base, T="
+                      << T_end << ")\n";
+            for (int k = 0; k < 3; ++k)
+            {
+                const double dt_b = T_end / static_cast<double>(n_steps[k]);
+                std::cout << "    dt=" << std::scientific << std::setprecision(4) << dt_b
+                          << " | T3(ab3_ab2+inc) u_L2=" << err_t3[k].u_l2 << " v_L2=" << err_t3[k].v_l2
+                          << " p_L2=" << err_t3[k].p_l2 << " p_Linf=" << err_t3[k].p_linf
+                          << " | ab3_ab2+noninc p_L2=" << err_noninc[k].p_l2
+                          << " | FE+noninc p_L2=" << err_fe[k].p_l2 << "\n";
+            }
+            std::cout << "    T3 orders (dt/2->dt/4): u=" << std::fixed << std::setprecision(3) << ord_u_t3
+                      << " v=" << ord_v_t3 << " p_L2=" << ord_p_l2_t3 << " p_Linf=" << ord_p_li_t3
+                      << " p_int_L2=" << ord_p_int_t3 << "\n";
+            std::cout << "    AB2+inc orders: u=" << ord_u_ab2 << " v=" << ord_v_ab2 << " p_L2=" << ord_p_l2_ab2
+                      << " | ab3_ab2+noninc p_L2=" << ord_p_noninc << " | FE+noninc p_L2=" << ord_p_fe << "\n";
+
+            tracker.record("S6b: Carreau+MHD ab3_ab2+inc u order in [1.9,2.1]",
+                           ord_u_t3 >= 1.9 && ord_u_t3 <= 2.1,
+                           ord_u_t3,
+                           2.0);
+            tracker.record("S6b: Carreau+MHD ab3_ab2+inc v order in [1.9,2.1]",
+                           ord_v_t3 >= 1.9 && ord_v_t3 <= 2.1,
+                           ord_v_t3,
+                           2.0);
+            tracker.record("S6b: Carreau+MHD ab3_ab2+inc p_L2 order >= 1.5",
+                           ord_p_l2_t3 >= 1.5,
+                           ord_p_l2_t3,
+                           1.5);
+            tracker.record("S6b: Carreau+MHD ab3_ab2+inc p_int_L2 order >= 1.8",
+                           ord_p_int_t3 >= 1.8,
+                           ord_p_int_t3,
+                           1.8);
+            tracker.record("S6b: Carreau+MHD inc p_L2 err << noninc p_L2 err",
+                           err_t3[2].p_l2 < 0.25 * err_noninc[2].p_l2,
+                           err_t3[2].p_l2 / std::max(err_noninc[2].p_l2, 1.0e-30),
+                           0.25);
+            tracker.record("S6b: Carreau+MHD ab3_ab2+inc max|div u| < 1e-12", max_div_t3 < 1.0e-12, max_div_t3, 1.0e-12);
+            tracker.record("S6b: Carreau+MHD ab2+inc u order in [1.9,2.1]",
+                           ord_u_ab2 >= 1.9 && ord_u_ab2 <= 2.1,
+                           ord_u_ab2,
+                           2.0);
+            tracker.record("S6b: Carreau+MHD ab2+inc v order in [1.9,2.1]",
+                           ord_v_ab2 >= 1.9 && ord_v_ab2 <= 2.1,
+                           ord_v_ab2,
+                           2.0);
+            tracker.record("S6b: Carreau+MHD ab2+inc p_L2 order >= 1.5",
+                           ord_p_l2_ab2 >= 1.5,
+                           ord_p_l2_ab2,
+                           1.5);
+            tracker.record("S6b: Carreau+MHD ab2+inc max|div u| < 1e-12", max_div_ab2 < 1.0e-12, max_div_ab2, 1.0e-12);
+        }
+
+        // -----------------------------------------------------------------
+        // S6c: 1-Domain vs 1x2 Seam Equivalence for ab3_ab2 + inc (Bz=0 & Bz=1)
+        // -----------------------------------------------------------------
+        auto run_seam_equiv = [&](double bz_val, int corr_iter_val, const std::string& tag, double tol) {
+            const int N    = 16;
+            const int nx_l = 8;
+            const int nx_r = 8;
+            configure_physics(cp, enable_mhd, 10.0, 0.0, 1.0, bz_val);
+            TimeAdvancingConfig::Get().set_dt(2.0e-4);
+            TimeAdvancingConfig::Get().set_corr_iter(corr_iter_val);
+
+            auto setup_box = [&](MultiDomainHarness& h, bool split) {
+                if (!split)
+                {
+                    auto* S = h.add_domain(N, N, 1.0, 1.0, "S");
+                    h.geometry.add_domain(S);
+                    h.geometry.axis(S, LocationType::XNegative);
+                    h.geometry.axis(S, LocationType::YNegative);
+                }
+                else
+                {
+                    auto* L = h.add_domain(nx_l, N, 0.5, 1.0, "L");
+                    auto* R = h.add_domain(nx_r, N, 0.5, 1.0, "R");
+                    h.geometry.connect(L, LocationType::XPositive, R);
+                    h.geometry.axis(L, LocationType::XNegative);
+                    h.geometry.axis(L, LocationType::YNegative);
+                }
+                h.finalize_geometry_and_fields();
+                for (auto* d : h.domains)
+                {
+                    for (auto loc : {LocationType::XNegative, LocationType::XPositive, LocationType::YNegative, LocationType::YPositive})
+                    {
+                        if (h.is_adjacent(d, loc))
+                            continue;
+                        set_dirichlet(h.u_var, d, loc, (loc == LocationType::YPositive) ? 1.0 : 0.0);
+                        set_dirichlet(h.v_var, d, loc, 0.0);
+                        set_neumann(h.p_var, d, loc, 0.0);
+                        set_neumann(h.phi_var, d, loc, 0.0);
+                    }
+                }
+                h.clear_all(0.0);
+                h.init_solvers(enable_mhd, 1.0e-14);
+                h.ns_solver->set_time_scheme(TimeScheme2D::AB3_AB2);
+                h.ns_solver->set_incremental_pressure(true);
+                h.populate_velocity(SquareField::u, SquareField::v);
+                h.ns_solver->phys_boundary_update();
+                h.ns_solver->nondiag_shared_boundary_update();
+                h.ns_solver->diag_shared_boundary_update();
+            };
+
+            MultiDomainHarness h1, h2;
+            setup_box(h1, false);
+            setup_box(h2, true);
+
+            const std::array<double, 8> step_dts = {1.0e-4, 1.0e-4, 2.0e-4, 2.0e-4, 2.0e-4, 2.0e-4, 2.0e-4, 1.3e-4};
+            for (double dt_s : step_dts)
+            {
+                TimeAdvancingConfig::Get().set_dt(dt_s);
+                h1.ns_solver->setTimeStep(dt_s);
+                h2.ns_solver->setTimeStep(dt_s);
+                h1.ns_solver->solve_nonnewton();
+                h2.ns_solver->solve_nonnewton();
+            }
+
+            const field2& u_S = *h1.u_fields[h1.domains[0]];
+            const field2& v_S = *h1.v_fields[h1.domains[0]];
+            const field2& p_S = *h1.p_fields[h1.domains[0]];
+            const field2& u_L = *h2.u_fields[h2.domains[0]];
+            const field2& v_L = *h2.v_fields[h2.domains[0]];
+            const field2& p_L = *h2.p_fields[h2.domains[0]];
+            const field2& u_R = *h2.u_fields[h2.domains[1]];
+            const field2& v_R = *h2.v_fields[h2.domains[1]];
+            const field2& p_R = *h2.p_fields[h2.domains[1]];
+
+            double max_du = 0.0, max_dv = 0.0, max_dp = 0.0;
+            for (int i = 0; i < N; ++i)
+            {
+                for (int j = 0; j < N; ++j)
+                {
+                    max_du = std::max(max_du, std::abs(((i < nx_l) ? u_L(i, j) : u_R(i - nx_l, j)) - u_S(i, j)));
+                    max_dv = std::max(max_dv, std::abs(((i < nx_l) ? v_L(i, j) : v_R(i - nx_l, j)) - v_S(i, j)));
+                    max_dp = std::max(max_dp, std::abs(((i < nx_l) ? p_L(i, j) : p_R(i - nx_l, j)) - p_S(i, j)));
+                }
+            }
+            tracker.record("S6c: " + tag + " 1x2 vs 1-dom max|du|", max_du <= tol, max_du, tol);
+            tracker.record("S6c: " + tag + " 1x2 vs 1-dom max|dv|", max_dv <= tol, max_dv, tol);
+            tracker.record("S6c: " + tag + " 1x2 vs 1-dom max|dp|", max_dp <= tol, max_dp, tol);
+        };
+
+        run_seam_equiv(0.0, 1, "ab3_ab2+inc Bz=0 corr=1", 1.0e-10);
+        if (enable_mhd)
+            run_seam_equiv(1.0, 2, "ab3_ab2+inc Bz=1 corr=2", 1.0e-7);
+    }
 } // namespace
 
 int main(int argc, char* argv[])
@@ -1736,6 +2342,7 @@ int main(int argc, char* argv[])
         run_suite_3_cross5(cp, enable_mhd, tracker);
         run_suite_4_quarter_cross(cp, enable_mhd, tracker);
         run_suite_5_mhd_and_corr_iter(cp, enable_mhd, tracker);
+        run_suite_6_time_integration_and_ipc(cp, enable_mhd, tracker);
 
         std::cout << "\n============================================================\n";
         std::cout << "Summary: " << (tracker.total - tracker.failed) << "/" << tracker.total << " checks PASSED";
