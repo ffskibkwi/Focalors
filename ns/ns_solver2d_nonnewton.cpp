@@ -441,6 +441,11 @@ void ConcatNSSolver2D::viscosity_update()
             has_zero_boundary_value(u_var, domain, LocationType::YNegative, nx) &&
             has_zero_boundary_value(v_var, domain, LocationType::YNegative, nx);
 
+        const auto   u_corner_it        = xpos_yneg_corner_map.find(domain);
+        const double u_xpos_yneg_corner = (u_corner_it != xpos_yneg_corner_map.end()) ? u_corner_it->second : 0.0;
+        const auto   v_corner_it        = xneg_ypos_corner_map.find(domain);
+        const double v_xneg_ypos_corner = (v_corner_it != xneg_ypos_corner_map.end()) ? v_corner_it->second : 0.0;
+
         // Helper to get u at (i, j) handling boundaries safely (including (nx, ny))
         // u is defined at (i, j+0.5) for i in [0, nx], j in [-1, ny]
         auto get_u = [&](int i, int j) -> double {
@@ -455,7 +460,7 @@ void ConcatNSSolver2D::viscosity_update()
                                        u_xpos_buffer,
                                        u_yneg_buffer,
                                        u_ypos_buffer,
-                                       xpos_yneg_corner_map[domain]);
+                                       u_xpos_yneg_corner);
         };
 
         // Helper to get v at (i, j) handling boundaries safely (including (nx, ny))
@@ -472,7 +477,7 @@ void ConcatNSSolver2D::viscosity_update()
                                        v_xpos_buffer,
                                        v_yneg_buffer,
                                        v_ypos_buffer,
-                                       xneg_ypos_corner_map[domain]);
+                                       v_xneg_ypos_corner);
         };
 
         // Helper lambda for du/dx at (i_idx, j_idx) where u is defined.
@@ -543,12 +548,12 @@ void ConcatNSSolver2D::viscosity_update()
                         if (yneg_adj == nullptr && xpos_yneg_adj == nullptr)
                         {
                             return centered_derivative_3pt(
-                                u_yneg_buffer[nx - 1], xpos_yneg_corner_map[domain], xpos_u_yneg_buf[1], hx, adj_hx);
+                                u_yneg_buffer[nx - 1], u_xpos_yneg_corner, xpos_u_yneg_buf[1], hx, adj_hx);
                         }
                         if (yneg_adj != nullptr && xpos_yneg_adj != nullptr)
                         {
                             return centered_derivative_3pt(u_yneg_buffer[nx - 1],
-                                                           xpos_yneg_corner_map[domain],
+                                                           u_xpos_yneg_corner,
                                                            (*xpos_yneg_u)(1, xpos_yneg_adj->get_ny() - 1),
                                                            hx,
                                                            adj_hx);
@@ -638,12 +643,12 @@ void ConcatNSSolver2D::viscosity_update()
                         if (xneg_adj == nullptr && ypos_xneg_adj == nullptr)
                         {
                             return centered_derivative_3pt(
-                                v_xneg_buffer[ny - 1], xneg_ypos_corner_map[domain], ypos_v_xneg_buf[1], hy, adj_hy);
+                                v_xneg_buffer[ny - 1], v_xneg_ypos_corner, ypos_v_xneg_buf[1], hy, adj_hy);
                         }
                         if (xneg_adj != nullptr && ypos_xneg_adj != nullptr)
                         {
                             return centered_derivative_3pt(v_xneg_buffer[ny - 1],
-                                                           xneg_ypos_corner_map[domain],
+                                                           v_xneg_ypos_corner,
                                                            (*ypos_xneg_v)(ypos_xneg_adj->get_nx() - 1, 1),
                                                            hy,
                                                            adj_hy);
@@ -790,10 +795,19 @@ void ConcatNSSolver2D::stress_buffer_update()
         double hy = domain->hy;
 
         double* u_xneg_buffer = u_buffer_map[domain][LocationType::XNegative];
-        double* v_xneg_buffer = v_buffer_map[domain][LocationType::XNegative];
-
+        double* u_xpos_buffer = u_buffer_map[domain][LocationType::XPositive];
         double* u_yneg_buffer = u_buffer_map[domain][LocationType::YNegative];
+        double* u_ypos_buffer = u_buffer_map[domain][LocationType::YPositive];
+
+        double* v_xneg_buffer = v_buffer_map[domain][LocationType::XNegative];
+        double* v_xpos_buffer = v_buffer_map[domain][LocationType::XPositive];
         double* v_yneg_buffer = v_buffer_map[domain][LocationType::YNegative];
+        double* v_ypos_buffer = v_buffer_map[domain][LocationType::YPositive];
+
+        const auto   u_corner_it        = xpos_yneg_corner_map.find(domain);
+        const double u_xpos_yneg_corner = (u_corner_it != xpos_yneg_corner_map.end()) ? u_corner_it->second : 0.0;
+        const auto   v_corner_it        = xneg_ypos_corner_map.find(domain);
+        const double v_xneg_ypos_corner = (v_corner_it != xneg_ypos_corner_map.end()) ? v_corner_it->second : 0.0;
 
         double* tau_xx_xneg_buffer = tau_xx_buffer_map[domain][LocationType::XNegative];
         double* tau_yy_yneg_buffer = tau_yy_buffer_map[domain][LocationType::YNegative];
@@ -806,10 +820,10 @@ void ConcatNSSolver2D::stress_buffer_update()
                                        ny,
                                        u,
                                        u_xneg_buffer,
-                                       u_buffer_map[domain][LocationType::XPositive],
+                                       u_xpos_buffer,
                                        u_yneg_buffer,
-                                       u_buffer_map[domain][LocationType::YPositive],
-                                       xpos_yneg_corner_map[domain]);
+                                       u_ypos_buffer,
+                                       u_xpos_yneg_corner);
         };
 
         // Helper to get v at (i, j) handling boundaries
@@ -820,10 +834,10 @@ void ConcatNSSolver2D::stress_buffer_update()
                                        ny,
                                        v,
                                        v_xneg_buffer,
-                                       v_buffer_map[domain][LocationType::XPositive],
+                                       v_xpos_buffer,
                                        v_yneg_buffer,
-                                       v_buffer_map[domain][LocationType::YPositive],
-                                       xneg_ypos_corner_map[domain]);
+                                       v_ypos_buffer,
+                                       v_xneg_ypos_corner);
         };
 
         // Fill the ghost-cell normal stresses used by the outer momentum stencil.
@@ -1037,6 +1051,11 @@ void ConcatNSSolver2D::stress_update()
         const bool has_ypos_adj             = get_adjacent_domain(adjacency, domain, LocationType::YPositive) != nullptr;
         const bool compute_top_right_corner = (has_xpos_adj == has_ypos_adj);
 
+        const auto   u_corner_it        = xpos_yneg_corner_map.find(domain);
+        const double u_xpos_yneg_corner = (u_corner_it != xpos_yneg_corner_map.end()) ? u_corner_it->second : 0.0;
+        const auto   v_corner_it        = xneg_ypos_corner_map.find(domain);
+        const double v_xneg_ypos_corner = (v_corner_it != xneg_ypos_corner_map.end()) ? v_corner_it->second : 0.0;
+
         // Helper to get u at (i, j) handling boundaries safely for tau_xy calculation
         auto get_u = [&](int i, int j) -> double {
             if (i == nx && j == ny)
@@ -1050,7 +1069,7 @@ void ConcatNSSolver2D::stress_update()
                                        u_xpos_buffer,
                                        u_yneg_buffer,
                                        u_ypos_buffer,
-                                       xpos_yneg_corner_map[domain]);
+                                       u_xpos_yneg_corner);
         };
 
         // Helper to get v at (i, j) handling boundaries safely for tau_xy calculation
@@ -1066,7 +1085,7 @@ void ConcatNSSolver2D::stress_update()
                                        v_xpos_buffer,
                                        v_yneg_buffer,
                                        v_ypos_buffer,
-                                       xneg_ypos_corner_map[domain]);
+                                       v_xneg_ypos_corner);
         };
 
         // 1. Calculate Normal Stresses (tau_xx, tau_yy) at Centers
@@ -1225,6 +1244,19 @@ void ConcatNSSolver2D::euler_conv_diff_outer_nonnewton()
         double* u_yneg_buffer = u_buffer_map[domain][LocationType::YNegative];
         double* u_ypos_buffer = u_buffer_map[domain][LocationType::YPositive];
 
+        double* tau_xx_xneg_buffer = tau_xx_buffer_map[domain][LocationType::XNegative];
+        double* tau_yy_yneg_buffer = tau_yy_buffer_map[domain][LocationType::YNegative];
+
+        const auto   u_corner_it        = xpos_yneg_corner_map.find(domain);
+        const double u_xpos_yneg_corner = (u_corner_it != xpos_yneg_corner_map.end()) ? u_corner_it->second : 0.0;
+        const auto   v_corner_it        = xneg_ypos_corner_map.find(domain);
+        const double v_xneg_ypos_corner = (v_corner_it != xneg_ypos_corner_map.end()) ? v_corner_it->second : 0.0;
+
+        const bool u_xneg_adjacented =
+            u_var->boundary_type_map[domain][LocationType::XNegative] == PDEBoundaryType::Adjacented;
+        const bool v_yneg_adjacented =
+            v_var->boundary_type_map[domain][LocationType::YNegative] == PDEBoundaryType::Adjacented;
+
         int nx = domain->get_nx();
         int ny = domain->get_ny();
 
@@ -1238,7 +1270,7 @@ void ConcatNSSolver2D::euler_conv_diff_outer_nonnewton()
             double v_xneg = i == 0 ? v_xneg_buffer[j] : v(i - 1, j);
             double v_ypos = j == ny - 1 ? v_ypos_buffer[i] : v(i, j + 1);
 
-            double v_xneg_ypos = i == 0 ? (j == ny - 1 ? xneg_ypos_corner_map[domain] : v_xneg_buffer[j + 1]) :
+            double v_xneg_ypos = i == 0 ? (j == ny - 1 ? v_xneg_ypos_corner : v_xneg_buffer[j + 1]) :
                                           (j == ny - 1 ? v_ypos_buffer[i - 1] : v(i - 1, j + 1));
 
             double u_conv_x = u_xpos * (u_xpos + 2.0 * u(i, j)) - u_xneg * (u_xneg + 2.0 * u(i, j));
@@ -1250,7 +1282,7 @@ void ConcatNSSolver2D::euler_conv_diff_outer_nonnewton()
             // diff_x = (tau_xx(i, j) - tau_xx(i-1, j)) / hx
             // If i=0, tau_xx(-1, j) is needed.
             double t_xx_curr = tau_xx(i, j);
-            double t_xx_prev = (i == 0) ? tau_xx_buffer_map[domain][LocationType::XNegative][j] : tau_xx(i - 1, j);
+            double t_xx_prev = (i == 0) ? tau_xx_xneg_buffer[j] : tau_xx(i - 1, j);
 
             diff_x = (t_xx_curr - t_xx_prev) / hx;
 
@@ -1272,7 +1304,7 @@ void ConcatNSSolver2D::euler_conv_diff_outer_nonnewton()
             double u_xpos = i == nx - 1 ? u_xpos_buffer[j] : u(i + 1, j);
             double u_yneg = j == 0 ? u_yneg_buffer[i] : u(i, j - 1);
 
-            double u_xpos_yneg = j == 0 ? (i == nx - 1 ? xpos_yneg_corner_map[domain] : u_yneg_buffer[i + 1]) :
+            double u_xpos_yneg = j == 0 ? (i == nx - 1 ? u_xpos_yneg_corner : u_yneg_buffer[i + 1]) :
                                           (i == nx - 1 ? u_xpos_buffer[j - 1] : u(i + 1, j - 1));
 
             double v_conv_x = (v(i, j) + v_xpos) * (u_xpos_yneg + u_xpos) - (v_xneg + v(i, j)) * (u_yneg + u(i, j));
@@ -1288,7 +1320,7 @@ void ConcatNSSolver2D::euler_conv_diff_outer_nonnewton()
             // diff_y = (tau_yy(i, j) - tau_yy(i, j-1)) / hy
             // If j=0, tau_yy(i, -1) is needed.
             double t_yy_curr = tau_yy(i, j);
-            double t_yy_prev = (j == 0) ? tau_yy_buffer_map[domain][LocationType::YNegative][i] : tau_yy(i, j - 1);
+            double t_yy_prev = (j == 0) ? tau_yy_yneg_buffer[i] : tau_yy(i, j - 1);
             diff_y           = (t_yy_curr - t_yy_prev) / hy;
 
             double diff = diff_x + diff_y;
@@ -1299,7 +1331,7 @@ void ConcatNSSolver2D::euler_conv_diff_outer_nonnewton()
         // XNegative
         for (int j = 0; j < ny; j++)
         {
-            if (u_var->boundary_type_map[domain][LocationType::XNegative] == PDEBoundaryType::Adjacented)
+            if (u_xneg_adjacented)
                 bound_cal_u(0, j);
             bound_cal_v(0, j);
         }
@@ -1315,7 +1347,7 @@ void ConcatNSSolver2D::euler_conv_diff_outer_nonnewton()
         for (int i = 0; i < nx; i++)
         {
             bound_cal_u(i, 0);
-            if (v_var->boundary_type_map[domain][LocationType::YNegative] == PDEBoundaryType::Adjacented)
+            if (v_yneg_adjacented)
                 bound_cal_v(i, 0);
         }
 

@@ -267,6 +267,15 @@ void ConcatNSSolver2D::euler_conv_diff_outer()
         double* u_yneg_buffer = u_buffer_map[domain][LocationType::YNegative];
         double* u_ypos_buffer = u_buffer_map[domain][LocationType::YPositive];
 
+        const auto   u_corner_it        = xpos_yneg_corner_map.find(domain);
+        const double u_xpos_yneg_corner = (u_corner_it != xpos_yneg_corner_map.end()) ? u_corner_it->second : 0.0;
+        const auto   v_corner_it        = xneg_ypos_corner_map.find(domain);
+        const double v_xneg_ypos_corner = (v_corner_it != xneg_ypos_corner_map.end()) ? v_corner_it->second : 0.0;
+        const bool   u_xneg_adjacented =
+            u_var->boundary_type_map[domain][LocationType::XNegative] == PDEBoundaryType::Adjacented;
+        const bool v_yneg_adjacented =
+            v_var->boundary_type_map[domain][LocationType::YNegative] == PDEBoundaryType::Adjacented;
+
         int nx = domain->get_nx();
         int ny = domain->get_ny();
 
@@ -279,7 +288,7 @@ void ConcatNSSolver2D::euler_conv_diff_outer()
             double v_xneg = i == 0 ? v_xneg_buffer[j] : v(i - 1, j);
             double v_ypos = j == ny - 1 ? v_ypos_buffer[i] : v(i, j + 1);
 
-            double v_xneg_ypos = i == 0 ? (j == ny - 1 ? xneg_ypos_corner_map[domain] : v_xneg_buffer[j + 1]) :
+            double v_xneg_ypos = i == 0 ? (j == ny - 1 ? v_xneg_ypos_corner : v_xneg_buffer[j + 1]) :
                                           (j == ny - 1 ? v_ypos_buffer[i - 1] : v(i - 1, j + 1));
 
             double u_conv_x = u_xpos * (u_xpos + 2.0 * u(i, j)) - u_xneg * (u_xneg + 2.0 * u(i, j));
@@ -298,7 +307,7 @@ void ConcatNSSolver2D::euler_conv_diff_outer()
             double u_xpos = i == nx - 1 ? u_xpos_buffer[j] : u(i + 1, j);
             double u_yneg = j == 0 ? u_yneg_buffer[i] : u(i, j - 1);
 
-            double u_xpos_yneg = j == 0 ? (i == nx - 1 ? xpos_yneg_corner_map[domain] : u_yneg_buffer[i + 1]) :
+            double u_xpos_yneg = j == 0 ? (i == nx - 1 ? u_xpos_yneg_corner : u_yneg_buffer[i + 1]) :
                                           (i == nx - 1 ? u_xpos_buffer[j - 1] : u(i + 1, j - 1));
 
             double v_conv_x = (v(i, j) + v_xpos) * (u_xpos_yneg + u_xpos) - (v_xneg + v(i, j)) * (u_yneg + u(i, j));
@@ -311,7 +320,7 @@ void ConcatNSSolver2D::euler_conv_diff_outer()
         // XNegative
         for (int j = 0; j < ny; j++)
         {
-            if (u_var->boundary_type_map[domain][LocationType::XNegative] == PDEBoundaryType::Adjacented)
+            if (u_xneg_adjacented)
                 bound_cal_u(0, j);
             bound_cal_v(0, j);
         }
@@ -327,7 +336,7 @@ void ConcatNSSolver2D::euler_conv_diff_outer()
         for (int i = 0; i < nx; i++)
         {
             bound_cal_u(i, 0);
-            if (v_var->boundary_type_map[domain][LocationType::YNegative] == PDEBoundaryType::Adjacented)
+            if (v_yneg_adjacented)
                 bound_cal_v(i, 0);
         }
 

@@ -297,6 +297,9 @@ void MHDModule2D::updateCurrentDensity()
                 i_idx, j_idx, nx, ny, v, v_xneg_buffer, v_xpos_buffer, v_yneg_buffer, v_ypos_buffer, xneg_ypos_corner);
         };
 
+        const PDEBoundaryType phi_xneg_type = phi_type_map[LocationType::XNegative];
+        const PDEBoundaryType phi_yneg_type = phi_type_map[LocationType::YNegative];
+
         OPENMP_PARALLEL_FOR()
         for (int i = 0; i < nx; i++)
         {
@@ -304,11 +307,11 @@ void MHDModule2D::updateCurrentDensity()
             {
                 // Jx at XFace (collocated with u)
                 double dphi_dx = 0.0;
-                if (i == 0 && phi_type_map[LocationType::XNegative] == PDEBoundaryType::Neumann)
+                if (i == 0 && phi_xneg_type == PDEBoundaryType::Neumann)
                 {
                     dphi_dx = phi_xneg_buffer[j];
                 }
-                else if (i == 0 && phi_type_map[LocationType::XNegative] == PDEBoundaryType::Dirichlet)
+                else if (i == 0 && phi_xneg_type == PDEBoundaryType::Dirichlet)
                 {
                     dphi_dx = 2.0 * (phi(i, j) - phi_xneg_buffer[j]) / hx;
                 }
@@ -322,11 +325,11 @@ void MHDModule2D::updateCurrentDensity()
 
                 // Jy at YFace (collocated with v)
                 double dphi_dy = 0.0;
-                if (j == 0 && phi_type_map[LocationType::YNegative] == PDEBoundaryType::Neumann)
+                if (j == 0 && phi_yneg_type == PDEBoundaryType::Neumann)
                 {
                     dphi_dy = phi_yneg_buffer[i];
                 }
-                else if (j == 0 && phi_type_map[LocationType::YNegative] == PDEBoundaryType::Dirichlet)
+                else if (j == 0 && phi_yneg_type == PDEBoundaryType::Dirichlet)
                 {
                     dphi_dy = 2.0 * (phi(i, j) - phi_yneg_buffer[i]) / hy;
                 }
