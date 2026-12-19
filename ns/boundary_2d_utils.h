@@ -53,27 +53,51 @@ double normalizeRhsForNeumannBc(const Variable2D&                               
                                 const std::vector<Domain2DUniform*>&                 domains,
                                 const std::unordered_map<Domain2DUniform*, field2*>& fieldMap);
 
-double get_u_with_boundary(int           i,
-                           int           j,
-                           int           nx,
-                           int           ny,
-                           const field2& u,
-                           double*       u_xneg_buffer,
-                           double*       u_xpos_buffer,
-                           double*       u_yneg_buffer,
-                           double*       u_ypos_buffer,
-                           double        xpos_yneg_corner);
+inline double get_u_with_boundary(int           i,
+                                  int           j,
+                                  int           nx,
+                                  int           ny,
+                                  const field2& u,
+                                  double*       u_xneg_buffer,
+                                  double*       u_xpos_buffer,
+                                  double*       u_yneg_buffer,
+                                  double*       u_ypos_buffer,
+                                  double        xpos_yneg_corner)
+{
+    if (i >= 0 && i < nx && j >= 0 && j < ny)
+        return u(i, j);
+    if (j < 0)
+        return (i >= nx) ? xpos_yneg_corner : u_yneg_buffer[i];
+    if (j >= ny)
+        return u_ypos_buffer[i];
+    if (i >= nx)
+        return u_xpos_buffer[j];
+    // i < 0
+    return u_xneg_buffer[j];
+}
 
-double get_v_with_boundary(int           i,
-                           int           j,
-                           int           nx,
-                           int           ny,
-                           const field2& v,
-                           double*       v_xneg_buffer,
-                           double*       v_xpos_buffer,
-                           double*       v_yneg_buffer,
-                           double*       v_ypos_buffer,
-                           double        xneg_ypos_corner);
+inline double get_v_with_boundary(int           i,
+                                  int           j,
+                                  int           nx,
+                                  int           ny,
+                                  const field2& v,
+                                  double*       v_xneg_buffer,
+                                  double*       v_xpos_buffer,
+                                  double*       v_yneg_buffer,
+                                  double*       v_ypos_buffer,
+                                  double        xneg_ypos_corner)
+{
+    if (i >= 0 && i < nx && j >= 0 && j < ny)
+        return v(i, j);
+    if (i < 0)
+        return (j >= ny) ? xneg_ypos_corner : v_xneg_buffer[j];
+    if (i >= nx)
+        return v_xpos_buffer[j];
+    if (j >= ny)
+        return v_ypos_buffer[i];
+    // j < 0
+    return v_yneg_buffer[i];
+}
 
 // Safely resolve u(nx, ny) at physical location (x0 + nx*hx, y0 + (ny + 0.5)*hy)
 // without reading past the length-nx u_ypos_buffer.

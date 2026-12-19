@@ -179,7 +179,7 @@ namespace
         }
     }
 
-    double calc_viscosity_by_model(double gamma_dot, const PhysicsConfig& physics_cfg)
+    inline double calc_viscosity_by_model(double gamma_dot, const PhysicsConfig& physics_cfg)
     {
         double mu_val    = physics_cfg.nu;
         double gamma_use = gamma_dot;
@@ -200,9 +200,11 @@ namespace
         }
         else if (physics_cfg.model_type == 2) // Carreau
         {
-            mu_val = physics_cfg.mu_inf + (physics_cfg.mu_0 - physics_cfg.mu_inf) *
-                                              std::pow(1.0 + std::pow(physics_cfg.lambda * gamma_use, physics_cfg.a),
-                                                       (physics_cfg.n - 1.0) / physics_cfg.a);
+            const double x       = physics_cfg.lambda * gamma_use;
+            const double x_pow_a = (physics_cfg.a == 2.0) ? (x * x) : std::pow(x, physics_cfg.a);
+            mu_val               = physics_cfg.mu_inf +
+                     (physics_cfg.mu_0 - physics_cfg.mu_inf) *
+                         std::pow(1.0 + x_pow_a, (physics_cfg.n - 1.0) / physics_cfg.a);
 
             // Enforce limits
             mu_val = std::max(physics_cfg.mu_min, std::min(mu_val, physics_cfg.mu_max));
@@ -344,14 +346,14 @@ void ConcatNSSolver2D::viscosity_update()
         if (nx < 2 || ny < 2)
             throw std::runtime_error("ConcatNSSolver2D::viscosity_update: domain grid must be at least 2x2");
 
-        const bool enable_spatial_smoothing = VISCOSITY_ENABLE_SPATIAL_SMOOTHING;
-        const double relax_alpha            = physics_cfg.viscosity_relax_alpha;
+        const bool   enable_spatial_smoothing = VISCOSITY_ENABLE_SPATIAL_SMOOTHING;
+        const double relax_alpha              = physics_cfg.viscosity_relax_alpha;
 
-        const int mu_ny  = ny + 1;
-        auto      mu_idx = [mu_ny](int i_idx, int j_idx) { return i_idx * mu_ny + j_idx; };
-
-        std::vector<double> mu_relaxed((nx + 1) * (ny + 1), 0.0);
-        std::vector<int>    mu_valid((nx + 1) * (ny + 1), 0);
+        const int           mu_ny  = ny + 1;
+        auto                mu_idx = [mu_ny](int i_idx, int j_idx) { return i_idx * mu_ny + j_idx; };
+        std::vector<double> mu_relaxed;
+        if (enable_spatial_smoothing)
+            mu_relaxed.assign(static_cast<size_t>(nx + 1) * static_cast<size_t>(ny + 1), 0.0);
 
         double* u_xneg_buffer = u_buffer_map[domain][LocationType::XNegative];
         double* u_xpos_buffer = u_buffer_map[domain][LocationType::XPositive];
@@ -675,81 +677,96 @@ void ConcatNSSolver2D::viscosity_update()
 
         // First pass: calculate viscosity at Nodes (nx+1, ny+1).
         // Include (nx, ny) when both XPositive and YPositive are Adjacented (junction corner).
-        // Apply temporal under-relaxation and cache to temporary array.
-        OPENMP_PARALLEL_FOR()
+        // Interior nodes [1..nx-2] x [1..ny-2] use branch-free direct array reads;
+        // boundary/seam/corner nodes use the exact boundary/seam helpers above.
+        const double inv_hx  = 1.0 / hx;
+        const double inv_hy  = 1.0 / hy;
+        const double inv_2hx = 1.0 / (2.0 * hx);
+        const double inv_2hy = 1.0 / (2.0 * hy);
+
+        auto write_node_mu = [&](int i_idx, int j_idx, double gamma_dot) {
+            const double mu_new = calc_viscosity_by_model(gamma_dot, physics_cfg);
+            const double mu_old = mu(i_idx, j_idx);
+            const double mu_val = (mu_old <= 0.0 || relax_alpha >= 1.0) ?
+                                      mu_new :
+                                      (relax_alpha * mu_new + (1.0 - relax_alpha) * mu_old);
+            if (enable_spatial_smoothing)
+                mu_relaxed[mu_idx(i_idx, j_idx)] = mu_val;
+            else
+                mu(i_idx, j_idx) = mu_val;
+        };
+
+        auto eval_boundary_node = [&](int i_idx, int j_idx) {
+            const double val_u_j   = get_u(i_idx, j_idx);
+            const double val_u_jm1 = get_u(i_idx, j_idx - 1);
+            const double du_dy     = (val_u_j - val_u_jm1) * inv_hy;
+
+            const double val_v_i   = get_v(i_idx, j_idx);
+            const double val_v_im1 = get_v(i_idx - 1, j_idx);
+            const double dv_dx     = (val_v_i - val_v_im1) * inv_hx;
+
+            const double du_dx = 0.5 * (calc_du_dx_row(i_idx, j_idx) + calc_du_dx_row(i_idx, j_idx - 1));
+            const double dv_dy = 0.5 * (calc_dv_dy_col(i_idx, j_idx) + calc_dv_dy_col(i_idx - 1, j_idx));
+
+            const double gamma_dot = std::sqrt(2.0 * (du_dx * du_dx + dv_dy * dv_dy) + (du_dy + dv_dx) * (du_dy + dv_dx));
+            write_node_mu(i_idx, j_idx, gamma_dot);
+        };
+
+        OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
         for (int i = 0; i <= nx; i++)
         {
-            int j_end = (i == nx && !compute_top_right_corner) ? ny : ny + 1;
-            for (int j = 0; j < j_end; j++)
+            const int j_end = (i == nx && !compute_top_right_corner) ? ny : ny + 1;
+            if (i >= 1 && i <= nx - 2 && ny >= 3)
             {
-                // 1. Calculate du_dy and dv_dx at Node (i, j)
-                // Node (i, j) is at x=i*hx, y=j*hy
-
-                // du_dy approx (u(i, j) - u(i, j-1)) / hy
-                // u(i, j) is at y=j+0.5, u(i, j-1) is at y=j-0.5. Midpoint is y=j. Correct.
-                double val_u_j   = get_u(i, j);     // u(i, j)
-                double val_u_jm1 = get_u(i, j - 1); // u(i, j-1)
-                double du_dy     = (val_u_j - val_u_jm1) / hy;
-
-                // dv_dx approx (v(i, j) - v(i-1, j)) / hx
-                // v(i, j) is at x=i+0.5, v(i-1, j) is at x=i-0.5. Midpoint is x=i. Correct.
-                double val_v_i   = get_v(i, j);     // v(i, j)
-                double val_v_im1 = get_v(i - 1, j); // v(i-1, j)
-                double dv_dx     = (val_v_i - val_v_im1) / hx;
-
-                // 2. Calculate du_dx and dv_dy at Node (i, j)
-                // Using true 2nd-order central differencing for interior nodes and Adjacented seams,
-                // and 2nd-order one-sided differencing for physical walls.
-                double du_dx = 0.5 * (calc_du_dx_row(i, j) + calc_du_dx_row(i, j - 1));
-                double dv_dy = 0.5 * (calc_dv_dy_col(i, j) + calc_dv_dy_col(i - 1, j));
-
-                // 3. Calculate Shear Rate GammaDot
-                // gamma_dot = sqrt( 2*(du_dx^2 + dv_dy^2) + (du_dy + dv_dx)^2 )
-                double gamma_dot = std::sqrt(2.0 * (du_dx * du_dx + dv_dy * dv_dy) + (du_dy + dv_dx) * (du_dy + dv_dx));
-
-                // 4. Update Viscosity with under-relaxation to suppress oscillations
-                double mu_new = calc_viscosity_by_model(gamma_dot, physics_cfg);
-
-                // Skip relaxation for first initialization-like states or when alpha >= 1.0 (no relaxation).
-                double mu_old         = mu(i, j);
-                double mu_relaxed_val = (mu_old <= 0.0 || relax_alpha >= 1.0) ?
-                                            mu_new :
-                                            (relax_alpha * mu_new + (1.0 - relax_alpha) * mu_old);
-
-                int idx         = mu_idx(i, j);
-                mu_relaxed[idx] = mu_relaxed_val;
-                mu_valid[idx]   = 1;
+                eval_boundary_node(i, 0);
+                for (int j = 1; j <= ny - 2; j++)
+                {
+                    const double du_dy = (u(i, j) - u(i, j - 1)) * inv_hy;
+                    const double dv_dx = (v(i, j) - v(i - 1, j)) * inv_hx;
+                    const double du_dx = 0.5 * ((u(i + 1, j) - u(i - 1, j)) * inv_2hx +
+                                                (u(i + 1, j - 1) - u(i - 1, j - 1)) * inv_2hx);
+                    const double dv_dy = 0.5 * ((v(i, j + 1) - v(i, j - 1)) * inv_2hy +
+                                                (v(i - 1, j + 1) - v(i - 1, j - 1)) * inv_2hy);
+                    const double gamma_dot =
+                        std::sqrt(2.0 * (du_dx * du_dx + dv_dy * dv_dy) + (du_dy + dv_dx) * (du_dy + dv_dx));
+                    write_node_mu(i, j, gamma_dot);
+                }
+                eval_boundary_node(i, ny - 1);
+                eval_boundary_node(i, ny);
+            }
+            else
+            {
+                for (int j = 0; j < j_end; j++)
+                    eval_boundary_node(i, j);
             }
         }
 
-        // Second pass: spatial smoothing (interior nodes only)
-        // mu_smooth = 0.8 * mu_center + 0.05 * (mu_left + mu_right + mu_down + mu_up)
-        OPENMP_PARALLEL_FOR()
-        for (int i = 0; i <= nx; i++)
+        // Second pass: spatial smoothing (only executed when enabled)
+        if (enable_spatial_smoothing)
         {
-            int j_end = (i == nx && !compute_top_right_corner) ? ny : ny + 1;
-            for (int j = 0; j < j_end; j++)
+            OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
+            for (int i = 0; i <= nx; i++)
             {
-                int    center_idx = mu_idx(i, j);
-                double mu_center  = mu_relaxed[center_idx];
-
-                if (!enable_spatial_smoothing || i == 0 || i == nx || j == 0 || j == ny)
+                int j_end = (i == nx && !compute_top_right_corner) ? ny : ny + 1;
+                for (int j = 0; j < j_end; j++)
                 {
-                    // Keep boundary nodes unsmoothed.
-                    mu(i, j) = mu_center;
-                    continue;
+                    int    center_idx = mu_idx(i, j);
+                    double mu_center  = mu_relaxed[center_idx];
+
+                    if (i == 0 || i == nx || j == 0 || j == ny)
+                    {
+                        mu(i, j) = mu_center;
+                        continue;
+                    }
+
+                    const double mu_left  = mu_relaxed[mu_idx(i - 1, j)];
+                    const double mu_right = mu_relaxed[mu_idx(i + 1, j)];
+                    const double mu_down  = mu_relaxed[mu_idx(i, j - 1)];
+                    const double mu_up    = mu_relaxed[mu_idx(i, j + 1)];
+
+                    mu(i, j) = VISCOSITY_SMOOTH_CENTER_WEIGHT * mu_center +
+                               VISCOSITY_SMOOTH_NEIGHBOR_WEIGHT * (mu_left + mu_right + mu_down + mu_up);
                 }
-
-                // Interior nodes: all 4 neighbors are within [0,nx]x[0,ny] and are valid.
-                const double mu_left  = mu_relaxed[mu_idx(i - 1, j)];
-                const double mu_right = mu_relaxed[mu_idx(i + 1, j)];
-                const double mu_down  = mu_relaxed[mu_idx(i, j - 1)];
-                const double mu_up    = mu_relaxed[mu_idx(i, j + 1)];
-
-                const double mu_smooth = VISCOSITY_SMOOTH_CENTER_WEIGHT * mu_center +
-                                         VISCOSITY_SMOOTH_NEIGHBOR_WEIGHT * (mu_left + mu_right + mu_down + mu_up);
-
-                mu(i, j) = mu_smooth;
             }
         }
     }
@@ -1090,52 +1107,76 @@ void ConcatNSSolver2D::stress_update()
 
         // 1. Calculate Normal Stresses (tau_xx, tau_yy) at Centers
         // Loop over cells (i, j)
-        OPENMP_PARALLEL_FOR()
+        const double inv_hx = 1.0 / hx;
+        const double inv_hy = 1.0 / hy;
+
+        OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
         for (int i = 0; i < nx; i++)
         {
-            for (int j = 0; j < ny; j++)
+            if (i < nx - 1)
             {
-                // Calculate mu at center by averaging all 4 corners.
-                // (nx, ny) is computed directly on outer/junction corners and synchronized
-                // from valid neighbors on 1-seam corners before stress_update().
-                double mu_cen = 0.25 * (mu(i, j) + mu(i + 1, j) + mu(i, j + 1) + mu(i + 1, j + 1));
-
-                // du/dx at center
-                double du_dx = (get_u(i + 1, j) - u(i, j)) / hx;
-
-                // dv/dy at center
-                double dv_dy = (get_v(i, j + 1) - v(i, j)) / hy;
-
-                tau_xx(i, j) = 2.0 * mu_cen * du_dx;
-                tau_yy(i, j) = 2.0 * mu_cen * dv_dy;
+                for (int j = 0; j < ny - 1; j++)
+                {
+                    const double mu_cen = 0.25 * (mu(i, j) + mu(i + 1, j) + mu(i, j + 1) + mu(i + 1, j + 1));
+                    const double du_dx  = (u(i + 1, j) - u(i, j)) * inv_hx;
+                    const double dv_dy  = (v(i, j + 1) - v(i, j)) * inv_hy;
+                    tau_xx(i, j)        = 2.0 * mu_cen * du_dx;
+                    tau_yy(i, j)        = 2.0 * mu_cen * dv_dy;
+                }
+                const int    j      = ny - 1;
+                const double mu_cen = 0.25 * (mu(i, j) + mu(i + 1, j) + mu(i, j + 1) + mu(i + 1, j + 1));
+                const double du_dx  = (u(i + 1, j) - u(i, j)) * inv_hx;
+                const double dv_dy  = (v_ypos_buffer[i] - v(i, j)) * inv_hy;
+                tau_xx(i, j)        = 2.0 * mu_cen * du_dx;
+                tau_yy(i, j)        = 2.0 * mu_cen * dv_dy;
+            }
+            else
+            {
+                for (int j = 0; j < ny; j++)
+                {
+                    const double mu_cen = 0.25 * (mu(i, j) + mu(i + 1, j) + mu(i, j + 1) + mu(i + 1, j + 1));
+                    const double du_dx  = (u_xpos_buffer[j] - u(i, j)) * inv_hx;
+                    const double dv_dy  = ((j < ny - 1 ? v(i, j + 1) : v_ypos_buffer[i]) - v(i, j)) * inv_hy;
+                    tau_xx(i, j)        = 2.0 * mu_cen * du_dx;
+                    tau_yy(i, j)        = 2.0 * mu_cen * dv_dy;
+                }
             }
         }
 
         // 2. Calculate Shear Stress (tau_xy) at Nodes
         // Loop over nodes (i, j) from 0 to nx, 0 to ny
         // Include (nx, ny) when both XPositive and YPositive are Adjacented (junction corner).
-        OPENMP_PARALLEL_FOR()
+        OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
         for (int i = 0; i <= nx; i++)
         {
-            int j_end = (i == nx && !compute_top_right_corner) ? ny : ny + 1;
-            for (int j = 0; j < j_end; j++)
+            const int j_end = (i == nx && !compute_top_right_corner) ? ny : ny + 1;
+            if (i >= 1 && i <= nx - 1 && ny >= 2)
             {
-                // mu is already at nodes
-                double mu_node = mu(i, j);
-
-                // du/dy at node (i, j)
-                // u(i, j) is at y=j+0.5, u(i, j-1) is at y=j-0.5
-                double val_u_j   = get_u(i, j);
-                double val_u_jm1 = get_u(i, j - 1);
-                double du_dy     = (val_u_j - val_u_jm1) / hy;
-
-                // dv/dx at node (i, j)
-                // v(i, j) is at x=i+0.5, v(i-1, j) is at x=i-0.5
-                double val_v_i   = get_v(i, j);
-                double val_v_im1 = get_v(i - 1, j);
-                double dv_dx     = (val_v_i - val_v_im1) / hx;
-
-                tau_xy(i, j) = mu_node * (du_dy + dv_dx);
+                {
+                    const double du_dy = (u(i, 0) - u_yneg_buffer[i]) * inv_hy;
+                    const double dv_dx = (v(i, 0) - v(i - 1, 0)) * inv_hx;
+                    tau_xy(i, 0)       = mu(i, 0) * (du_dy + dv_dx);
+                }
+                for (int j = 1; j <= ny - 1; j++)
+                {
+                    const double du_dy = (u(i, j) - u(i, j - 1)) * inv_hy;
+                    const double dv_dx = (v(i, j) - v(i - 1, j)) * inv_hx;
+                    tau_xy(i, j)       = mu(i, j) * (du_dy + dv_dx);
+                }
+                {
+                    const double du_dy = (u_ypos_buffer[i] - u(i, ny - 1)) * inv_hy;
+                    const double dv_dx = (v_ypos_buffer[i] - v_ypos_buffer[i - 1]) * inv_hx;
+                    tau_xy(i, ny)      = mu(i, ny) * (du_dy + dv_dx);
+                }
+            }
+            else
+            {
+                for (int j = 0; j < j_end; j++)
+                {
+                    const double du_dy = (get_u(i, j) - get_u(i, j - 1)) * inv_hy;
+                    const double dv_dx = (get_v(i, j) - get_v(i - 1, j)) * inv_hx;
+                    tau_xy(i, j)       = mu(i, j) * (du_dy + dv_dx);
+                }
             }
         }
     }
@@ -1161,7 +1202,7 @@ void ConcatNSSolver2D::euler_conv_diff_inner_nonnewton()
         double hy = domain->hy;
 
         // u (interior only; boundaries handled in euler_conv_diff_outer)
-        OPENMP_PARALLEL_FOR()
+        OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
         for (int i = 1; i < nx - 1; i++)
         {
             for (int j = 1; j < ny - 1; j++)
@@ -1190,7 +1231,7 @@ void ConcatNSSolver2D::euler_conv_diff_inner_nonnewton()
         }
 
         // v
-        OPENMP_PARALLEL_FOR()
+        OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
         for (int i = 1; i < nx - 1; i++)
         {
             for (int j = 1; j < ny - 1; j++)

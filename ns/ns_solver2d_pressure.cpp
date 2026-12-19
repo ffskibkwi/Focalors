@@ -17,7 +17,7 @@ void ConcatNSSolver2D::velocity_div_inner()
         double hx = domain->hx;
         double hy = domain->hy;
 
-        OPENMP_PARALLEL_FOR()
+        OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
         for (int i = 0; i < nx - 1; i++)
             for (int j = 0; j < ny - 1; j++)
                 p(i, j) = (u(i + 1, j) - u(i, j)) / hx + (v(i, j + 1) - v(i, j)) / hy;
@@ -107,12 +107,12 @@ void ConcatNSSolver2D::add_pressure_gradient()
         double hx = domain->hx;
         double hy = domain->hy;
 
-        OPENMP_PARALLEL_FOR()
+        OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
         for (int i = 1; i < nx; i++)
             for (int j = 0; j < ny; j++)
                 u(i, j) -= (p(i, j) - p(i - 1, j)) / hx;
 
-        OPENMP_PARALLEL_FOR()
+        OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
         for (int i = 0; i < nx; i++)
             for (int j = 1; j < ny; j++)
                 v(i, j) -= (p(i, j) - p(i, j - 1)) / hy;

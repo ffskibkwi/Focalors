@@ -162,14 +162,20 @@ void MHDModule2D::solveElectricPotential()
     if (m_Bz == 0.0)
     {
         // RHS is identically 0 in this 2D formulation; choose gauge phi=0 and skip solve.
-        for (auto& domain : m_domains)
+        // Only clear phi and its buffers once (nothing writes to phi while Bz == 0).
+        if (!m_phiZeroInitialized)
         {
-            m_phiFieldMap[domain]->clear(0.0);
+            for (auto& domain : m_domains)
+            {
+                m_phiFieldMap[domain]->clear(0.0);
+            }
+            phys_boundary_update_phi();
+            buffer_update_phi();
+            m_phiZeroInitialized = true;
         }
-        phys_boundary_update_phi();
-        buffer_update_phi();
         return;
     }
+    m_phiZeroInitialized = false;
 
     for (auto& domain : m_domains)
     {
@@ -249,6 +255,73 @@ void MHDModule2D::updateCurrentDensity()
 {
     if (!m_initialized)
         throw std::runtime_error("MHDModule2D::updateCurrentDensity(): module not initialized");
+
+    // Exact Bz == 0 fast path:
+    // In applyLorentzForce(), jx and jy are multiplied by m_Bz == 0, so only jz = u_c*By - v_c*Bx
+    // and its XNegative/YNegative ghost buffers contribute to the Lorentz force.
+    if (m_Bz == 0.0)
+    {
+        const double by_half = 0.5 * m_By;
+        const double bx_half = 0.5 * m_Bx;
+
+        for (auto& domain : m_domains)
+        {
+            const field2& u  = *m_uFieldMap[domain];
+            const field2& v  = *m_vFieldMap[domain];
+            field2&       jz = *m_jzFieldMap[domain];
+
+            const int nx = domain->get_nx();
+            const int ny = domain->get_ny();
+
+            const double* u_xpos_buffer = m_uVar->buffer_map[domain][LocationType::XPositive];
+            const double* v_ypos_buffer = m_vVar->buffer_map[domain][LocationType::YPositive];
+
+            if (m_Bx == 0.0)
+            {
+                OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
+                for (int i = 0; i < nx; i++)
+                {
+                    if (i < nx - 1)
+                    {
+                        for (int j = 0; j < ny; j++)
+                            jz(i, j) = (u(i, j) + u(i + 1, j)) * by_half;
+                    }
+                    else
+                    {
+                        for (int j = 0; j < ny; j++)
+                            jz(i, j) = (u(i, j) + u_xpos_buffer[j]) * by_half;
+                    }
+                }
+            }
+            else if (m_By == 0.0)
+            {
+                OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
+                for (int i = 0; i < nx; i++)
+                {
+                    for (int j = 0; j < ny - 1; j++)
+                        jz(i, j) = -(v(i, j) + v(i, j + 1)) * bx_half;
+                    jz(i, ny - 1) = -(v(i, ny - 1) + v_ypos_buffer[i]) * bx_half;
+                }
+            }
+            else
+            {
+                OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
+                for (int i = 0; i < nx; i++)
+                {
+                    const bool last_i = (i == nx - 1);
+                    for (int j = 0; j < ny; j++)
+                    {
+                        const double u_r = last_i ? u_xpos_buffer[j] : u(i + 1, j);
+                        const double v_t = (j == ny - 1) ? v_ypos_buffer[i] : v(i, j + 1);
+                        jz(i, j)         = (u(i, j) + u_r) * by_half - (v(i, j) + v_t) * bx_half;
+                    }
+                }
+            }
+        }
+
+        buffer_update_jz_only();
+        return;
+    }
 
     for (auto& domain : m_domains)
     {
@@ -363,6 +436,55 @@ void MHDModule2D::applyLorentzForce()
     if (m_lorentzCoef == 0.0)
         return;
 
+    // Exact Bz == 0 fast path: Fx_u = -jz_on_u * By, Fy_v = jz_on_v * Bx
+    if (m_Bz == 0.0)
+    {
+        const double coef_u = -0.5 * m_lorentzCoef * m_By;
+        const double coef_v = 0.5 * m_lorentzCoef * m_Bx;
+
+        for (auto& domain : m_domains)
+        {
+            field2&       u  = *m_uFieldMap[domain];
+            field2&       v  = *m_vFieldMap[domain];
+            const field2& jz = *m_jzFieldMap[domain];
+
+            const int nx = domain->get_nx();
+            const int ny = domain->get_ny();
+
+            if (coef_u != 0.0)
+            {
+                const double* jz_xneg_buffer = m_jzVar->buffer_map[domain][LocationType::XNegative];
+                OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
+                for (int i = 0; i < nx; i++)
+                {
+                    if (i == 0)
+                    {
+                        for (int j = 0; j < ny; j++)
+                            u(0, j) += coef_u * (jz_xneg_buffer[j] + jz(0, j));
+                    }
+                    else
+                    {
+                        for (int j = 0; j < ny; j++)
+                            u(i, j) += coef_u * (jz(i - 1, j) + jz(i, j));
+                    }
+                }
+            }
+
+            if (coef_v != 0.0)
+            {
+                const double* jz_yneg_buffer = m_jzVar->buffer_map[domain][LocationType::YNegative];
+                OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
+                for (int i = 0; i < nx; i++)
+                {
+                    v(i, 0) += coef_v * (jz_yneg_buffer[i] + jz(i, 0));
+                    for (int j = 1; j < ny; j++)
+                        v(i, j) += coef_v * (jz(i, j - 1) + jz(i, j));
+                }
+            }
+        }
+        return;
+    }
+
     for (auto& domain : m_domains)
     {
         field2& u = *m_uFieldMap[domain];
@@ -458,6 +580,51 @@ void MHDModule2D::applyLorentzForce()
                 double jz_on_v = 0.5 * (get_jz(i, j - 1) + get_jz(i, j));
                 double Fy_v    = jz_on_v * m_Bx - jx_on_v * m_Bz;
                 v(i, j) += m_lorentzCoef * Fy_v;
+            }
+        }
+    }
+}
+
+void MHDModule2D::buffer_update_jz_only()
+{
+    for (auto& domain : m_domains)
+    {
+        if (!m_jzVar || !m_jzVar->buffer_map.count(domain))
+            continue;
+
+        field2& jz         = *m_jzFieldMap[domain];
+        auto&   jz_buf_map = m_jzVar->buffer_map[domain];
+        auto    adj_it     = m_adjacency.find(domain);
+
+        if (jz_buf_map.count(LocationType::XNegative))
+        {
+            double* buf = jz_buf_map[LocationType::XNegative];
+            if (adj_it != m_adjacency.end() && adj_it->second.count(LocationType::XNegative))
+            {
+                Domain2DUniform* adj_domain = adj_it->second.at(LocationType::XNegative);
+                field2&          adj_jz     = *m_jzFieldMap[adj_domain];
+                const int        adj_nx     = adj_jz.get_nx();
+                copy_x_to_buffer(buf, adj_jz, adj_nx - 1);
+            }
+            else
+            {
+                copy_x_to_buffer(buf, jz, 0);
+            }
+        }
+
+        if (jz_buf_map.count(LocationType::YNegative))
+        {
+            double* buf = jz_buf_map[LocationType::YNegative];
+            if (adj_it != m_adjacency.end() && adj_it->second.count(LocationType::YNegative))
+            {
+                Domain2DUniform* adj_domain = adj_it->second.at(LocationType::YNegative);
+                field2&          adj_jz     = *m_jzFieldMap[adj_domain];
+                const int        adj_ny     = adj_jz.get_ny();
+                copy_y_to_buffer(buf, adj_jz, adj_ny - 1);
+            }
+            else
+            {
+                copy_y_to_buffer(buf, jz, 0);
             }
         }
     }

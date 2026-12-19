@@ -109,7 +109,7 @@ void ScalarSolver2D::conv_cd2nd_diff_cd2nd_inner()
         double hx = domain->hx;
         double hy = domain->hy;
 
-        OPENMP_PARALLEL_FOR()
+        OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
         for (int i = 1; i < nx - 1; i++)
         {
             for (int j = 1; j < ny - 1; j++)
@@ -179,14 +179,14 @@ void ScalarSolver2D::conv_cd2nd_diff_cd2nd_outer()
             s_temp(i, j) = s_ijk - dt * (conv_x + conv_y - diffuse_x - diffuse_y);
         };
 
-        OPENMP_PARALLEL_FOR()
+        OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
         for (int j = 0; j < ny; j++)
         {
             bound_cal_s(0, j);
             bound_cal_s(nx - 1, j);
         }
 
-        OPENMP_PARALLEL_FOR()
+        OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
         for (int i = 0; i < nx; i++)
         {
             bound_cal_s(i, 0);
@@ -212,7 +212,7 @@ void ScalarSolver2D::conv_uw1st_diff_cd2nd_inner()
         double hx = domain->hx;
         double hy = domain->hy;
 
-        OPENMP_PARALLEL_FOR()
+        OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
         for (int i = 1; i < nx - 1; i++)
         {
             for (int j = 1; j < ny - 1; j++)
@@ -318,14 +318,14 @@ void ScalarSolver2D::conv_uw1st_diff_cd2nd_outer_width1()
             s_temp(i, j) = s_ijk - dt * (conv_x + conv_y - diffuse_x - diffuse_y);
         };
 
-        OPENMP_PARALLEL_FOR()
+        OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
         for (int j = 0; j < ny; j++)
         {
             bound_cal_s(0, j);
             bound_cal_s(nx - 1, j);
         }
 
-        OPENMP_PARALLEL_FOR()
+        OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
         for (int i = 0; i < nx; i++)
         {
             bound_cal_s(i, 0);
@@ -351,7 +351,7 @@ void ScalarSolver2D::conv_QUICK_diff_cd2nd_inner()
         double hx = domain->hx;
         double hy = domain->hy;
 
-        OPENMP_PARALLEL_FOR()
+        OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
         for (int i = 2; i < nx - 2; i++)
         {
             for (int j = 2; j < ny - 2; j++)
@@ -459,7 +459,7 @@ void ScalarSolver2D::conv_uw1st_diff_cd2nd_outer_width2()
             s_temp(i, j) = s_ijk - dt * (conv_x + conv_y - diffuse_x - diffuse_y);
         };
 
-        OPENMP_PARALLEL_FOR()
+        OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
         for (int j = 0; j < ny; j++)
         {
             bound_cal_s(0, j);
@@ -468,7 +468,7 @@ void ScalarSolver2D::conv_uw1st_diff_cd2nd_outer_width2()
             bound_cal_s(nx - 1, j);
         }
 
-        OPENMP_PARALLEL_FOR()
+        OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
         for (int i = 0; i < nx; i++)
         {
             bound_cal_s(i, 0);
@@ -514,7 +514,7 @@ void ScalarSolver2D::conv_TVD_VanLeer_diff_cd2nd_inner()
         double hx = domain->hx;
         double hy = domain->hy;
 
-        OPENMP_PARALLEL_FOR()
+        OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
         for (int i = 2; i < nx - 2; i++)
         {
             for (int j = 2; j < ny - 2; j++)

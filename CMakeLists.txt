@@ -84,6 +84,15 @@ vtk_module_autoinit(
     MODULES ${VTK_LIBRARIES}
 )
 
+option(FOCALORS_ENABLE_AVX2_FMA "Enable AVX2 and FMA instructions without fast-math" OFF)
+if(FOCALORS_ENABLE_AVX2_FMA)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(Solver PUBLIC -mavx2 -mfma)
+    else()
+        message(WARNING "FOCALORS_ENABLE_AVX2_FMA is only configured for GNU/Clang compilers.")
+    endif()
+endif()
+
 # -----------------------------------------------------------------------------------------
 
 add_subdirectory(case)

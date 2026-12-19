@@ -57,6 +57,7 @@ private:
     void phys_boundary_update_phi();
     void buffer_update_phi();
     void buffer_update_j();
+    void buffer_update_jz_only();
 
     // Reference to NS velocity variable2ds
     Variable2D* m_uVar;
@@ -95,5 +96,6 @@ private:
     std::unordered_map<Domain2DUniform*, field2*> m_uFieldMap, m_vFieldMap;
     std::unordered_map<Domain2DUniform*, field2*> m_phiFieldMap, m_jxFieldMap, m_jyFieldMap, m_jzFieldMap;
 
-    bool m_initialized = false;
+    bool m_initialized        = false;
+    bool m_phiZeroInitialized = false;
 };
