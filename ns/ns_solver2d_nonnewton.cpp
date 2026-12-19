@@ -1966,6 +1966,18 @@ void ConcatNSSolver2D::multistep_conv_diff_nonnewton(double c0,
             (use_p && u_xneg_adjacented) ? p_phys_mid_buffer_map.at(domain).at(LocationType::XNegative).data() : nullptr;
         const double* p_mid_yneg_buf =
             (use_p && v_yneg_adjacented) ? p_phys_mid_buffer_map.at(domain).at(LocationType::YNegative).data() : nullptr;
+        const double inv_hx_xneg_seam =
+            u_xneg_adjacented
+                ? (1.0 / ((adjacency[domain][LocationType::XNegative]->hx == hx)
+                              ? hx
+                              : (0.5 * (hx + adjacency[domain][LocationType::XNegative]->hx))))
+                : inv_hx;
+        const double inv_hy_yneg_seam =
+            v_yneg_adjacented
+                ? (1.0 / ((adjacency[domain][LocationType::YNegative]->hy == hy)
+                              ? hy
+                              : (0.5 * (hy + adjacency[domain][LocationType::YNegative]->hy))))
+                : inv_hy;
 
         if (hot_ab3_inc)
         {
@@ -2204,7 +2216,7 @@ void ConcatNSSolver2D::multistep_conv_diff_nonnewton(double c0,
             if (use_p)
             {
                 const double p_left = (i == 0) ? p_mid_xneg_buf[j] : (*p_mid)(i - 1, j);
-                rhs -= ((*p_mid)(i, j) - p_left) * inv_hx;
+                rhs -= ((*p_mid)(i, j) - p_left) * ((i == 0) ? inv_hx_xneg_seam : inv_hx);
             }
 
             hu_row[off_p2 + static_cast<size_t>(j)] = conv_now;
@@ -2256,7 +2268,7 @@ void ConcatNSSolver2D::multistep_conv_diff_nonnewton(double c0,
             if (use_p)
             {
                 const double p_down = (j == 0) ? p_mid_yneg_buf[i] : (*p_mid)(i, j - 1);
-                rhs -= ((*p_mid)(i, j) - p_down) * inv_hy;
+                rhs -= ((*p_mid)(i, j) - p_down) * ((j == 0) ? inv_hy_yneg_seam : inv_hy);
             }
 
             hv_row[off_p2 + static_cast<size_t>(j)] = conv_now;

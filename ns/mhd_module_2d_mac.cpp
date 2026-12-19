@@ -372,6 +372,27 @@ void MHDModule2D::updateCurrentDensity()
 
         const PDEBoundaryType phi_xneg_type = phi_type_map[LocationType::XNegative];
         const PDEBoundaryType phi_yneg_type = phi_type_map[LocationType::YNegative];
+        double                hx_xneg_seam  = hx;
+        double                hy_yneg_seam  = hy;
+        if (const auto adj_it = m_adjacency.find(domain); adj_it != m_adjacency.end())
+        {
+            if (phi_xneg_type == PDEBoundaryType::Adjacented)
+            {
+                if (const auto lit = adj_it->second.find(LocationType::XNegative); lit != adj_it->second.end())
+                {
+                    const double adj_hx = lit->second->get_hx();
+                    hx_xneg_seam        = (adj_hx == hx) ? hx : (0.5 * (hx + adj_hx));
+                }
+            }
+            if (phi_yneg_type == PDEBoundaryType::Adjacented)
+            {
+                if (const auto lit = adj_it->second.find(LocationType::YNegative); lit != adj_it->second.end())
+                {
+                    const double adj_hy = lit->second->get_hy();
+                    hy_yneg_seam        = (adj_hy == hy) ? hy : (0.5 * (hy + adj_hy));
+                }
+            }
+        }
 
         OPENMP_PARALLEL_FOR()
         for (int i = 0; i < nx; i++)
@@ -390,8 +411,9 @@ void MHDModule2D::updateCurrentDensity()
                 }
                 else
                 {
-                    double phi_im1 = (i == 0) ? phi_xneg_buffer[j] : phi(i - 1, j);
-                    dphi_dx        = (phi(i, j) - phi_im1) / hx;
+                    const double phi_im1 = (i == 0) ? phi_xneg_buffer[j] : phi(i - 1, j);
+                    const double dx_face = (i == 0 && phi_xneg_type == PDEBoundaryType::Adjacented) ? hx_xneg_seam : hx;
+                    dphi_dx              = (phi(i, j) - phi_im1) / dx_face;
                 }
                 double v_on_u = 0.25 * (get_v(i - 1, j) + get_v(i, j) + get_v(i - 1, j + 1) + get_v(i, j + 1));
                 jx(i, j)      = -dphi_dx + v_on_u * m_Bz;
@@ -408,8 +430,9 @@ void MHDModule2D::updateCurrentDensity()
                 }
                 else
                 {
-                    double phi_jm1 = (j == 0) ? phi_yneg_buffer[i] : phi(i, j - 1);
-                    dphi_dy        = (phi(i, j) - phi_jm1) / hy;
+                    const double phi_jm1 = (j == 0) ? phi_yneg_buffer[i] : phi(i, j - 1);
+                    const double dy_face = (j == 0 && phi_yneg_type == PDEBoundaryType::Adjacented) ? hy_yneg_seam : hy;
+                    dphi_dy              = (phi(i, j) - phi_jm1) / dy_face;
                 }
                 double u_on_v = 0.25 * (get_u(i, j - 1) + get_u(i + 1, j - 1) + get_u(i, j) + get_u(i + 1, j));
                 jy(i, j)      = -dphi_dy - u_on_v * m_Bz;

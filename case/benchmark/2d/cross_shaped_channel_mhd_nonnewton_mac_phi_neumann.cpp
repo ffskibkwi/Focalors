@@ -366,14 +366,14 @@ int main(int argc, char* argv[])
     int ny4 = ly4 / h;
     int ny5 = ly5 / h;
 
-    int ny1 = ny2;
-    int ny3 = ny2;
-    int nx4 = nx2;
-    int nx5 = nx2;
-    int ly1 = ly2;
-    int ly3 = ly2;
-    int lx4 = lx2;
-    int lx5 = lx2;
+    int    ny1 = ny2;
+    int    ny3 = ny2;
+    int    nx4 = nx2;
+    int    nx5 = nx2;
+    double ly1 = ly2;
+    double ly3 = ly2;
+    double lx4 = lx2;
+    double lx5 = lx2;
 
     std::cout << "Construct cross-shaped channel geometry (MHD + Non-Newtonian)..." << std::endl;
     std::cout << "Domain A2: " << nx2 << " x " << ny2 << " (" << lx2 << " x " << ly2 << ")" << std::endl;

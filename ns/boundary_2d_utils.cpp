@@ -228,22 +228,50 @@ double normalizeRhsForNeumannBc(const Variable2D&                               
         return *it->second;
     };
 
+    bool   uniform_cell_area = true;
+    double ref_cell_area     = 0.0;
+    bool   has_ref_area      = false;
+    for (auto* domain : domains)
+    {
+        const double area = domain->get_hx() * domain->get_hy();
+        if (!has_ref_area)
+        {
+            ref_cell_area = area;
+            has_ref_area  = true;
+        }
+        else if (area != ref_cell_area)
+        {
+            uniform_cell_area = false;
+            break;
+        }
+    }
+
     double total_sum  = 0.0;
+    double total_area = 0.0;
     size_t total_size = 0;
     for (auto* domain : domains)
     {
         field2& f = requireField(domain);
-        total_sum += f.sum();
-        total_size += static_cast<size_t>(f.get_size_n());
+        if (uniform_cell_area)
+        {
+            total_sum += f.sum();
+            total_size += static_cast<size_t>(f.get_size_n());
+        }
+        else
+        {
+            const double cell_area = domain->get_hx() * domain->get_hy();
+            total_sum += f.sum() * cell_area;
+            total_area += static_cast<double>(f.get_size_n()) * cell_area;
+        }
     }
 
-    if (total_size == 0)
+    if (uniform_cell_area ? (total_size == 0) : (total_area == 0.0))
         return 0.0;
 
-    // For pure Neumann Poisson problems, the solvability condition is:
-    //   sum(RHS_with_bc) == 0 (discrete orthogonality to constant nullspace).
-    // RHS_with_bc means the RHS after PoissonSolver2D::boundary_assembly() adds Neumann flux terms.
-    // We compensate this by including the same boundary contributions in the global mean.
+    // For pure Neumann Poisson problems, the finite-volume solvability condition is:
+    //   sum_D (hx_D * hy_D) * sum(RHS_D + Neumann_bc_D) == 0
+    // (discrete orthogonality to the constant nullspace of the symmetric FV operator).
+    // When all domains share identical cell area, the cell area cancels identically.
     double bc_sum = 0.0;
     for (auto* domain : domains)
     {
@@ -281,25 +309,49 @@ double normalizeRhsForNeumannBc(const Variable2D&                               
         const auto up_type   = type_map.at(LocationType::YPositive);
 
         // Neumann contributions follow PoissonSolver2D::boundary_assembly() sign conventions.
-        if (xneg_type == PDEBoundaryType::Neumann)
+        if (uniform_cell_area)
         {
-            bc_sum += sum_or_default(requireBoundaryBufferPtr(LocationType::XNegative), ny, 0.0) / hx;
+            if (xneg_type == PDEBoundaryType::Neumann)
+            {
+                bc_sum += sum_or_default(requireBoundaryBufferPtr(LocationType::XNegative), ny, 0.0) / hx;
+            }
+            if (xpos_type == PDEBoundaryType::Neumann)
+            {
+                bc_sum -= sum_or_default(requireBoundaryBufferPtr(LocationType::XPositive), ny, 0.0) / hx;
+            }
+            if (yneg_type == PDEBoundaryType::Neumann)
+            {
+                bc_sum += sum_or_default(requireBoundaryBufferPtr(LocationType::YNegative), nx, 0.0) / hy;
+            }
+            if (up_type == PDEBoundaryType::Neumann)
+            {
+                bc_sum -= sum_or_default(requireBoundaryBufferPtr(LocationType::YPositive), nx, 0.0) / hy;
+            }
         }
-        if (xpos_type == PDEBoundaryType::Neumann)
+        else
         {
-            bc_sum -= sum_or_default(requireBoundaryBufferPtr(LocationType::XPositive), ny, 0.0) / hx;
-        }
-        if (yneg_type == PDEBoundaryType::Neumann)
-        {
-            bc_sum += sum_or_default(requireBoundaryBufferPtr(LocationType::YNegative), nx, 0.0) / hy;
-        }
-        if (up_type == PDEBoundaryType::Neumann)
-        {
-            bc_sum -= sum_or_default(requireBoundaryBufferPtr(LocationType::YPositive), nx, 0.0) / hy;
+            // Area-weighted flux: (1/hx)*(hx*hy) = hy for X-faces, (1/hy)*(hx*hy) = hx for Y-faces.
+            if (xneg_type == PDEBoundaryType::Neumann)
+            {
+                bc_sum += sum_or_default(requireBoundaryBufferPtr(LocationType::XNegative), ny, 0.0) * hy;
+            }
+            if (xpos_type == PDEBoundaryType::Neumann)
+            {
+                bc_sum -= sum_or_default(requireBoundaryBufferPtr(LocationType::XPositive), ny, 0.0) * hy;
+            }
+            if (yneg_type == PDEBoundaryType::Neumann)
+            {
+                bc_sum += sum_or_default(requireBoundaryBufferPtr(LocationType::YNegative), nx, 0.0) * hx;
+            }
+            if (up_type == PDEBoundaryType::Neumann)
+            {
+                bc_sum -= sum_or_default(requireBoundaryBufferPtr(LocationType::YPositive), nx, 0.0) * hx;
+            }
         }
     }
 
-    const double mean = (total_sum + bc_sum) / static_cast<double>(total_size);
+    const double mean =
+        uniform_cell_area ? ((total_sum + bc_sum) / static_cast<double>(total_size)) : ((total_sum + bc_sum) / total_area);
 
     for (auto* domain : domains)
     {

@@ -6,6 +6,14 @@
 #include <iomanip>
 #include <stdexcept>
 
+namespace
+{
+    inline double seam_face_spacing(double h_self, double h_adj)
+    {
+        return (h_self == h_adj) ? h_self : (0.5 * (h_self + h_adj));
+    }
+} // namespace
+
 void ConcatNSSolver2D::velocity_div_inner()
 {
     for (auto& domain : domains)
@@ -120,12 +128,18 @@ void ConcatNSSolver2D::add_pressure_gradient()
                 v(i, j) -= (p(i, j) - p(i, j - 1)) / hy;
 
         if (u_var->boundary_type_map[domain][LocationType::YNegative] == PDEBoundaryType::Adjacented)
+        {
+            const double hy_seam = seam_face_spacing(hy, adjacency[domain][LocationType::YNegative]->hy);
             for (int i = 0; i < nx; i++)
-                v(i, 0) -= (p(i, 0) - p_buffer_yneg[i]) / hy;
+                v(i, 0) -= (p(i, 0) - p_buffer_yneg[i]) / hy_seam;
+        }
 
         if (u_var->boundary_type_map[domain][LocationType::XNegative] == PDEBoundaryType::Adjacented)
+        {
+            const double hx_seam = seam_face_spacing(hx, adjacency[domain][LocationType::XNegative]->hx);
             for (int j = 0; j < ny; j++)
-                u(0, j) -= (p(0, j) - p_buffer_xneg[j]) / hx;
+                u(0, j) -= (p(0, j) - p_buffer_xneg[j]) / hx_seam;
+        }
     }
 }
 void ConcatNSSolver2D::normalize_pressure()
@@ -276,16 +290,18 @@ void ConcatNSSolver2D::subtract_physical_pressure_gradient(double scale_dt)
 
         if (v_var->boundary_type_map[domain][LocationType::YNegative] == PDEBoundaryType::Adjacented)
         {
-            const double* p_yneg = p_phys_mid_buffer_map.at(domain).at(LocationType::YNegative).data();
+            const double* p_yneg       = p_phys_mid_buffer_map.at(domain).at(LocationType::YNegative).data();
+            const double  coef_hy_seam = scale_dt / seam_face_spacing(domain->hy, adjacency[domain][LocationType::YNegative]->hy);
             for (int i = 0; i < nx; ++i)
-                v(i, 0) -= coef_hy * (p_mid(i, 0) - p_yneg[i]);
+                v(i, 0) -= coef_hy_seam * (p_mid(i, 0) - p_yneg[i]);
         }
 
         if (u_var->boundary_type_map[domain][LocationType::XNegative] == PDEBoundaryType::Adjacented)
         {
-            const double* p_xneg = p_phys_mid_buffer_map.at(domain).at(LocationType::XNegative).data();
+            const double* p_xneg       = p_phys_mid_buffer_map.at(domain).at(LocationType::XNegative).data();
+            const double  coef_hx_seam = scale_dt / seam_face_spacing(domain->hx, adjacency[domain][LocationType::XNegative]->hx);
             for (int j = 0; j < ny; ++j)
-                u(0, j) -= coef_hx * (p_mid(0, j) - p_xneg[j]);
+                u(0, j) -= coef_hx_seam * (p_mid(0, j) - p_xneg[j]);
         }
     }
 }
@@ -341,14 +357,18 @@ void ConcatNSSolver2D::run_incremental_pressure_projection(bool extrapolate_to_e
             if (u_var->boundary_type_map[domain][LocationType::YNegative] == PDEBoundaryType::Adjacented)
             {
                 const double* p_buffer_yneg = p_buffer_map[domain][LocationType::YNegative];
+                const double  inv_hy_seam =
+                    1.0 / seam_face_spacing(domain->hy, adjacency[domain][LocationType::YNegative]->hy);
                 for (int i = 0; i < nx; ++i)
-                    v(i, 0) -= (p_out(i, 0) - p_buffer_yneg[i]) * inv_hy;
+                    v(i, 0) -= (p_out(i, 0) - p_buffer_yneg[i]) * inv_hy_seam;
             }
             if (u_var->boundary_type_map[domain][LocationType::XNegative] == PDEBoundaryType::Adjacented)
             {
                 const double* p_buffer_xneg = p_buffer_map[domain][LocationType::XNegative];
+                const double  inv_hx_seam =
+                    1.0 / seam_face_spacing(domain->hx, adjacency[domain][LocationType::XNegative]->hx);
                 for (int j = 0; j < ny; ++j)
-                    u(0, j) -= (p_out(0, j) - p_buffer_xneg[j]) * inv_hx;
+                    u(0, j) -= (p_out(0, j) - p_buffer_xneg[j]) * inv_hx_seam;
             }
 
             double* __restrict__ u_base  = u.value;
