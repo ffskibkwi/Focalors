@@ -133,6 +133,9 @@ void IBSolver3D_MirrorPoint::build()
 
                                 // If template point is inside any shape, mark current point as interior
                                 // Must check ALL template points - add to set if found, continue checking others
+                                // TODO(ibm_MirrorPoint): Current loop skips inside points (line 51) and records exterior
+                                // (i, j, k) into interior_map, while find_mirror_point() skips points with
+                                // !shape->is_inside(x, y, z), causing all calls to hit the min_dist >= 1e100 fallback.
                                 if (is_inside_any_shape(tx, ty, tz))
                                 {
                                     long long key = (static_cast<long long>(i) << 42) |
@@ -349,6 +352,9 @@ void IBSolver3D_MirrorPoint::find_mirror_point(double x, double y, double z, dou
 
     // Mirror point is on the other side of the boundary
     // Extend from the closest point along the outward normal
+    // TODO(ibm_MirrorPoint): x + normal * min_dist lands on the surface point (closest_x, closest_y, closest_z)
+    // and leaves closest_x/y/z unused (-Wunused-but-set-variable). Extending from closest_* gives
+    // closest_* + normal_* * min_dist (= x + 2*normal_* * min_dist) with total distance delta_l = 2*min_dist.
     mirror_x = x + normal_x * min_dist;
     mirror_y = y + normal_y * min_dist;
     mirror_z = z + normal_z * min_dist;
