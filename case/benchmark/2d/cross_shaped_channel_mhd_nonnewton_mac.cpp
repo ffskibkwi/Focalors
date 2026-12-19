@@ -25,8 +25,9 @@
 namespace
 {
     // Keep the explicit non-Newtonian diffusion update inside a conservative
-    // 2D FTCS-like stability range: dt <= C * h^2 / mu_max, with C < 0.25.
-    constexpr double EXPLICIT_DIFFUSION_DT_FACTOR = 0.20;
+    // stability range: dt <= C * h^2 / mu_max (0.20 for FE, 0.10 for AB2/AB3_AB2).
+    constexpr double EXPLICIT_DIFFUSION_DT_FACTOR_FE = 0.20;
+    constexpr double EXPLICIT_DIFFUSION_DT_FACTOR_AB = 0.10;
     // Mirror the Hartmann validation case: explicit Lorentz forcing should also
     // obey a magnetic time-step restriction when B is active.
     constexpr double MAGNETIC_DT_FACTOR = 0.50;
@@ -67,7 +68,10 @@ namespace
     };
 
     /** @brief Select the smaller of the convective and explicit diffusion time-step limits. */
-    TimeStepSelection select_time_step(double h, double dt_factor, const PhysicsConfig& physics_cfg)
+    TimeStepSelection select_time_step(double               h,
+                                       double               dt_factor,
+                                       double               diffusion_dt_factor,
+                                       const PhysicsConfig& physics_cfg)
     {
         TimeStepSelection selection;
 
@@ -79,7 +83,7 @@ namespace
         if (selection.viscosity_upper_bound_effective > 0.0)
         {
             selection.diffusion_dt_limit =
-                EXPLICIT_DIFFUSION_DT_FACTOR * h * h / selection.viscosity_upper_bound_effective;
+                diffusion_dt_factor * h * h / selection.viscosity_upper_bound_effective;
         }
 
         selection.magnetic_factor_sq = physics_cfg.Bx * physics_cfg.Bx + physics_cfg.By * physics_cfg.By +
@@ -192,9 +196,20 @@ int main(int argc, char* argv[])
     const bool                 enable_scalar_transport = Sc > 0.0;
     const double               Pe                      = enable_scalar_transport ? case_param.Re * Sc : 0.0;
     const double               nr                      = enable_scalar_transport ? 1.0 / Pe : 0.0;
-    const DifferenceSchemeType scalar_scheme          = parse_scalar_scheme(scalar_scheme_name);
+    const DifferenceSchemeType scalar_scheme           = parse_scalar_scheme(scalar_scheme_name);
     if (enable_scalar_transport && Pe <= 0.0)
         throw std::runtime_error("Scalar transport requires Re * Sc > 0");
+
+    const TimeScheme2D parsed_time_scheme = parse_time_scheme_2d(case_param.time_scheme);
+    if (parsed_time_scheme != TimeScheme2D::FE && enable_scalar_transport)
+    {
+        std::cerr << "Error: Non-FE time_scheme requires Sc=0 because ScalarSolver2D remains explicit Forward Euler "
+                     "(got time_scheme=" << case_param.time_scheme << ", Sc=" << Sc << ")." << std::endl;
+        return 1;
+    }
+    const double diffusion_dt_factor =
+        (parsed_time_scheme == TimeScheme2D::FE) ? EXPLICIT_DIFFUSION_DT_FACTOR_FE : EXPLICIT_DIFFUSION_DT_FACTOR_AB;
+    const std::string pressure_field_kind = (case_param.incremental_pressure != 0) ? "p_phys" : "p_hat_dt";
 
     Geometry2D geo;
     double     h = case_param.h;
@@ -301,12 +316,14 @@ int main(int argc, char* argv[])
         std::cout << "Configuring Newtonian Model." << std::endl;
     }
 
-    const TimeStepSelection base_time_step_selection = select_time_step(h, case_param.dt_factor, physics_cfg);
+    const TimeStepSelection base_time_step_selection =
+        select_time_step(h, case_param.dt_factor, diffusion_dt_factor, physics_cfg);
 
     const bool        has_requested_startup_dt = case_param.startup_dt_factor > 0.0 && case_param.startup_t_end > 0.0;
     TimeStepSelection startup_time_step_selection;
     if (has_requested_startup_dt)
-        startup_time_step_selection = select_time_step(h, case_param.startup_dt_factor, physics_cfg);
+        startup_time_step_selection =
+            select_time_step(h, case_param.startup_dt_factor, diffusion_dt_factor, physics_cfg);
 
     TimeStepSchedule time_step_schedule;
     time_step_schedule.base_dt = base_time_step_selection.selected_dt;
@@ -326,6 +343,10 @@ int main(int argc, char* argv[])
     // time_cfg.num_iterations   = 10;
 
     std::cout << "Time Step Selection:" << std::endl;
+    std::cout << "  time_scheme: " << case_param.time_scheme << std::endl;
+    std::cout << "  incremental_pressure: " << case_param.incremental_pressure << " (" << pressure_field_kind << ")"
+              << std::endl;
+    std::cout << "  diffusion_dt_factor: " << diffusion_dt_factor << std::endl;
     std::cout << "  base_convective_dt: " << base_time_step_selection.convective_dt << std::endl;
     std::cout << "  base_diffusion_dt_limit: " << base_time_step_selection.diffusion_dt_limit << std::endl;
     std::cout << "  base_magnetic_dt_limit: " << base_time_step_selection.magnetic_dt_limit << std::endl;
@@ -372,8 +393,9 @@ int main(int argc, char* argv[])
     if (should_record_paras)
     {
         case_param.paras_record.record("mhd_grid", std::string("mac"))
+            .record("diffusion_dt_factor", diffusion_dt_factor)
             .record("dt", time_cfg.dt)
-            .record("dt_base", base_time_step_selection.selected_dt)
+            .record_high_precision("dt_base", base_time_step_selection.selected_dt)
             .record("dt_base_convective", base_time_step_selection.convective_dt)
             .record("dt_base_diffusion_limit", base_time_step_selection.diffusion_dt_limit)
             .record("dt_base_magnetic_limit", base_time_step_selection.magnetic_dt_limit)
@@ -681,6 +703,8 @@ int main(int argc, char* argv[])
     ConcatPoissonSolver2D p_solver(&p);
     ConcatNSSolver2D      ns_solver(&u, &v, &p, &p_solver);
     ns_solver.init_nonnewton(&mu, &tau_xx, &tau_yy, &tau_xy, enable_mhd ? &phi : nullptr);
+    ns_solver.set_time_scheme(parsed_time_scheme);
+    ns_solver.set_incremental_pressure(case_param.incremental_pressure != 0);
     std::unique_ptr<ScalarSolver2D> scalar_solver;
     if (enable_scalar_transport)
         scalar_solver = std::make_unique<ScalarSolver2D>(&u, &v, &c, nr, scalar_scheme);
@@ -691,8 +715,20 @@ int main(int argc, char* argv[])
     {
         std::cout << "Warm-start from final field: source=" << restart_info.source_root
                   << ", step=" << restart_info.step << std::endl;
-        CrossSlotRestart::warm_start_from_final_field(
-            restart_info, u, v, p, enable_mhd ? &phi : nullptr, enable_scalar_transport ? &c : nullptr);
+        bool loaded_restart_p = false;
+        CrossSlotRestart::warm_start_from_final_field(restart_info,
+                                                      u,
+                                                      v,
+                                                      p,
+                                                      enable_mhd ? &phi : nullptr,
+                                                      enable_scalar_transport ? &c : nullptr,
+                                                      nullptr,
+                                                      nullptr,
+                                                      nullptr,
+                                                      nullptr,
+                                                      case_param.incremental_pressure != 0,
+                                                      &loaded_restart_p);
+        CrossSlotRestart::configure_restart_pressure_for_incremental(restart_info, loaded_restart_p, ns_solver);
         ns_solver.phys_boundary_update();
         ns_solver.nondiag_shared_boundary_update();
         ns_solver.diag_shared_boundary_update();
@@ -708,8 +744,12 @@ int main(int argc, char* argv[])
 
     std::cout << "Starting MHD + Non-Newtonian simulation..." << std::endl;
 
-    double current_time = 0.0;
-    int    step         = 0;
+    double current_time     = 0.0;
+    double last_dt          = time_cfg.dt;
+    int    step             = 0;
+    double max_cfl_observed = 0.0;
+    double max_fo_observed  = 0.0;
+    double max_mu_observed  = 0.0;
 
     // Solve
     while (step < estimated_total_steps)
@@ -720,6 +760,7 @@ int main(int argc, char* argv[])
 
         ++step;
         time_cfg.dt = dt_step;
+        last_dt     = dt_step;
         ns_solver.setTimeStep(dt_step);
         if (scalar_solver)
             scalar_solver->setTimeStep(dt_step);
@@ -745,6 +786,16 @@ int main(int argc, char* argv[])
         }
 
         current_time += dt_step;
+
+        if (step % 200 == 0)
+        {
+            const FlowStabilityNumbers stab = ns_solver.compute_cfl_fo_numbers();
+            max_cfl_observed                = std::max(max_cfl_observed, stab.max_cfl);
+            max_fo_observed                 = std::max(max_fo_observed, stab.max_fo);
+            max_mu_observed                 = std::max(max_mu_observed, stab.max_mu);
+            std::cout << "  [CFL/Fo] max_cfl=" << stab.max_cfl << ", max_fo=" << stab.max_fo
+                      << ", max|u|=" << stab.max_u << ", max|v|=" << stab.max_v << ", max_mu=" << stab.max_mu << "\n";
+        }
 
         // 使用 pv_output_step 控制循环输出
         if (step % pv_output_step == 0)
@@ -782,6 +833,25 @@ int main(int argc, char* argv[])
     ns_solver.phys_boundary_update();
     ns_solver.nondiag_shared_boundary_update();
     ns_solver.diag_shared_boundary_update();
+    const FlowStabilityNumbers final_stab = ns_solver.compute_cfl_fo_numbers();
+    max_cfl_observed                      = std::max(max_cfl_observed, final_stab.max_cfl);
+    max_fo_observed                       = std::max(max_fo_observed, final_stab.max_fo);
+    max_mu_observed                       = std::max(max_mu_observed, final_stab.max_mu);
+    std::cout << "Final metadata: final_step=" << step << ", final_time=" << std::setprecision(16) << current_time
+              << ", dt_last=" << last_dt << ", pressure_field_kind=" << pressure_field_kind
+              << ", max_cfl_observed=" << max_cfl_observed << ", max_fo_observed=" << max_fo_observed << std::endl;
+    if (should_record_paras)
+    {
+        case_param.paras_record.record("final_step", step)
+            .record_high_precision("final_time", current_time)
+            .record_high_precision("dt_last", last_dt)
+            .record("pressure_field_kind", pressure_field_kind)
+            .record_high_precision("max_cfl_observed", max_cfl_observed)
+            .record_high_precision("max_fo_observed", max_fo_observed)
+            .record_high_precision("final_cfl", final_stab.max_cfl)
+            .record_high_precision("final_fo", final_stab.max_fo)
+            .record_high_precision("max_mu_observed", max_mu_observed);
+    }
     ns_solver.raw_vorticity_update(vorticity);
     IO::write_csv(u, nowtime_dir + "/final/u_" + std::to_string(runtime_final_step));
     IO::write_csv(v, nowtime_dir + "/final/v_" + std::to_string(runtime_final_step));

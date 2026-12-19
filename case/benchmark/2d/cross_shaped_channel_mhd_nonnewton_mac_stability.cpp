@@ -28,10 +28,11 @@
 
 namespace
 {
-    constexpr double EXPLICIT_DIFFUSION_DT_FACTOR = 0.20;
-    constexpr double MAGNETIC_DT_FACTOR           = 0.50;
-    constexpr double SMALL_NUMBER                 = 1.0e-12;
-    constexpr int    METADATA_DECIMAL_DIGITS      = 8;
+    constexpr double EXPLICIT_DIFFUSION_DT_FACTOR_FE = 0.20;
+    constexpr double EXPLICIT_DIFFUSION_DT_FACTOR_AB = 0.10;
+    constexpr double MAGNETIC_DT_FACTOR              = 0.50;
+    constexpr double SMALL_NUMBER                    = 1.0e-12;
+    constexpr int    METADATA_DECIMAL_DIGITS         = 8;
 
     double scale_viscosity_to_solver_units(double viscosity_value, const PhysicsConfig& physics_cfg)
     {
@@ -67,7 +68,10 @@ namespace
         double initial_dt() const { return has_startup_dt ? startup_dt : base_dt; }
     };
 
-    TimeStepSelection select_time_step(double h, double dt_factor, const PhysicsConfig& physics_cfg)
+    TimeStepSelection select_time_step(double               h,
+                                       double               dt_factor,
+                                       double               diffusion_dt_factor,
+                                       const PhysicsConfig& physics_cfg)
     {
         TimeStepSelection selection;
 
@@ -79,7 +83,7 @@ namespace
         if (selection.viscosity_upper_bound_effective > 0.0)
         {
             selection.diffusion_dt_limit =
-                EXPLICIT_DIFFUSION_DT_FACTOR * h * h / selection.viscosity_upper_bound_effective;
+                diffusion_dt_factor * h * h / selection.viscosity_upper_bound_effective;
         }
 
         selection.magnetic_factor_sq =
@@ -1046,7 +1050,14 @@ namespace
                            int                                      estimated_total_steps,
                            const StabilitySummaryAccumulator&       summary_acc,
                            double                                   final_steady_residual,
-                           bool                                     steady_reached)
+                           bool                                     steady_reached,
+                           double                                   dt_base,
+                           const std::string&                       pressure_field_kind,
+                           double                                   max_cfl_observed,
+                           double                                   max_fo_observed,
+                           double                                   final_cfl,
+                           double                                   final_fo,
+                           double                                   max_mu_observed)
     {
         std::ofstream out(case_param.root_dir + "/stability_summary.csv");
         if (!out.is_open())
@@ -1063,7 +1074,9 @@ namespace
                "stagnation_y_over_d_final,stagnation_r_over_d_final,stagnation_r_over_d_max,"
                "stagnation_r_over_d_max_step,stagnation_r_over_d_max_time,stagnation_speed_final,"
                "steady_stop_enabled,steady_residual_tol,steady_min_steps,steady_converged_hits,"
-               "steady_residual_final,steady_reached\n";
+               "steady_residual_final,steady_reached,"
+               "time_scheme,incremental_pressure,pressure_field_kind,dt_base,dt_last,"
+               "max_cfl_observed,max_fo_observed,final_cfl,final_fo,max_mu_observed\n";
 
         const StabilityMetrics final_metrics =
             summary_acc.has_last_metrics ? summary_acc.last_metrics : StabilityMetrics {};
@@ -1084,7 +1097,10 @@ namespace
             << tracked_time(summary_acc.stagnation_r_max) << "," << final_metrics.stagnation_speed << ","
             << case_param.steady_stop_enabled << "," << case_param.steady_residual_tol << ","
             << case_param.steady_min_steps << "," << case_param.steady_converged_hits << "," << final_steady_residual
-            << "," << (steady_reached ? 1 : 0) << "\n";
+            << "," << (steady_reached ? 1 : 0) << "," << case_param.time_scheme << ","
+            << case_param.incremental_pressure << "," << pressure_field_kind << "," << dt_base << "," << final_dt << ","
+            << max_cfl_observed << "," << max_fo_observed << "," << final_cfl << "," << final_fo << ","
+            << max_mu_observed << "\n";
     }
 
     bool representative_value_is_finite(const field2& field)
@@ -1142,6 +1158,17 @@ int main(int argc, char* argv[])
     const DifferenceSchemeType scalar_scheme           = parse_scalar_scheme(scalar_scheme_name);
     if (enable_scalar_transport && Pe <= 0.0)
         throw std::runtime_error("Scalar transport requires Re * Sc > 0");
+
+    const TimeScheme2D parsed_time_scheme = parse_time_scheme_2d(case_param.time_scheme);
+    if (parsed_time_scheme != TimeScheme2D::FE && enable_scalar_transport)
+    {
+        std::cerr << "Error: Non-FE time_scheme requires Sc=0 because ScalarSolver2D remains explicit Forward Euler "
+                     "(got time_scheme=" << case_param.time_scheme << ", Sc=" << Sc << ")." << std::endl;
+        return 1;
+    }
+    const double diffusion_dt_factor =
+        (parsed_time_scheme == TimeScheme2D::FE) ? EXPLICIT_DIFFUSION_DT_FACTOR_FE : EXPLICIT_DIFFUSION_DT_FACTOR_AB;
+    const std::string pressure_field_kind = (case_param.incremental_pressure != 0) ? "p_phys" : "p_hat_dt";
 
     Geometry2D geo;
     double     h = case_param.h;
@@ -1245,12 +1272,14 @@ int main(int argc, char* argv[])
         std::cout << "Configuring Newtonian Model." << std::endl;
     }
 
-    const TimeStepSelection base_time_step_selection = select_time_step(h, case_param.dt_factor, physics_cfg);
+    const TimeStepSelection base_time_step_selection =
+        select_time_step(h, case_param.dt_factor, diffusion_dt_factor, physics_cfg);
 
     const bool        has_requested_startup_dt = case_param.startup_dt_factor > 0.0 && case_param.startup_t_end > 0.0;
     TimeStepSelection startup_time_step_selection;
     if (has_requested_startup_dt)
-        startup_time_step_selection = select_time_step(h, case_param.startup_dt_factor, physics_cfg);
+        startup_time_step_selection =
+            select_time_step(h, case_param.startup_dt_factor, diffusion_dt_factor, physics_cfg);
 
     TimeStepSchedule time_step_schedule;
     time_step_schedule.base_dt = base_time_step_selection.selected_dt;
@@ -1269,6 +1298,10 @@ int main(int argc, char* argv[])
     time_cfg.num_iterations = estimated_total_steps;
 
     std::cout << "Time Step Selection:" << std::endl;
+    std::cout << "  time_scheme: " << case_param.time_scheme << std::endl;
+    std::cout << "  incremental_pressure: " << case_param.incremental_pressure << " (" << pressure_field_kind << ")"
+              << std::endl;
+    std::cout << "  diffusion_dt_factor: " << diffusion_dt_factor << std::endl;
     std::cout << "  base_convective_dt: " << base_time_step_selection.convective_dt << std::endl;
     std::cout << "  base_diffusion_dt_limit: " << base_time_step_selection.diffusion_dt_limit << std::endl;
     std::cout << "  base_magnetic_dt_limit: " << base_time_step_selection.magnetic_dt_limit << std::endl;
@@ -1318,8 +1351,9 @@ int main(int argc, char* argv[])
     if (should_record_paras)
     {
         case_param.paras_record.record("mhd_grid", std::string("mac"))
+            .record("diffusion_dt_factor", diffusion_dt_factor)
             .record("dt", time_cfg.dt)
-            .record("dt_base", base_time_step_selection.selected_dt)
+            .record_high_precision("dt_base", base_time_step_selection.selected_dt)
             .record("dt_base_convective", base_time_step_selection.convective_dt)
             .record("dt_base_diffusion_limit", base_time_step_selection.diffusion_dt_limit)
             .record("dt_base_magnetic_limit", base_time_step_selection.magnetic_dt_limit)
@@ -1590,6 +1624,8 @@ int main(int argc, char* argv[])
     ConcatPoissonSolver2D p_solver(&p);
     ConcatNSSolver2D      ns_solver(&u, &v, &p, &p_solver);
     ns_solver.init_nonnewton(&mu, &tau_xx, &tau_yy, &tau_xy, enable_mhd ? &phi : nullptr);
+    ns_solver.set_time_scheme(parsed_time_scheme);
+    ns_solver.set_incremental_pressure(case_param.incremental_pressure != 0);
     std::unique_ptr<ScalarSolver2D> scalar_solver;
     if (enable_scalar_transport)
         scalar_solver = std::make_unique<ScalarSolver2D>(&u, &v, &c, nr, scalar_scheme);
@@ -1600,6 +1636,7 @@ int main(int argc, char* argv[])
     {
         std::cout << "Warm-start from final field: source=" << restart_info.source_root
                   << ", step=" << restart_info.step << std::endl;
+        bool loaded_restart_p = false;
         CrossSlotRestart::warm_start_from_final_field(restart_info,
                                                       u,
                                                       v,
@@ -1609,7 +1646,10 @@ int main(int argc, char* argv[])
                                                       &mu,
                                                       &tau_xx,
                                                       &tau_yy,
-                                                      &tau_xy);
+                                                      &tau_xy,
+                                                      case_param.incremental_pressure != 0,
+                                                      &loaded_restart_p);
+        CrossSlotRestart::configure_restart_pressure_for_incremental(restart_info, loaded_restart_p, ns_solver);
     }
     if (!restart_info.enabled || case_param.perturb_after_restart != 0)
     {
@@ -1762,6 +1802,10 @@ int main(int argc, char* argv[])
     int    step                  = 0;
     bool   diverged              = false;
     int    last_postprocess_step = 0;
+    double max_cfl_observed      = 0.0;
+    double max_fo_observed       = 0.0;
+    double max_mu_observed       = 0.0;
+    FlowStabilityNumbers final_stab_nums;
 
     auto sync_boundaries = [&]() {
         ns_solver.phys_boundary_update();
@@ -1814,6 +1858,17 @@ int main(int argc, char* argv[])
             diverged = true;
             std::cout << "=== DIVERGENCE ===" << std::endl;
             break;
+        }
+
+        if (step % 200 == 0)
+        {
+            const FlowStabilityNumbers stab = ns_solver.compute_cfl_fo_numbers();
+            max_cfl_observed                = std::max(max_cfl_observed, stab.max_cfl);
+            max_fo_observed                 = std::max(max_fo_observed, stab.max_fo);
+            max_mu_observed                 = std::max(max_mu_observed, stab.max_mu);
+            std::cout << "  [CFL/Fo] max_cfl=" << stab.max_cfl << ", max_fo=" << stab.max_fo
+                      << ", max|u|=" << stab.max_u << ", max|v|=" << stab.max_v << ", max_mu=" << stab.max_mu
+                      << std::endl;
         }
 
         if (case_param.steady_stop_enabled != 0)
@@ -1901,6 +1956,10 @@ int main(int argc, char* argv[])
     if (!diverged)
     {
         sync_boundaries();
+        final_stab_nums  = ns_solver.compute_cfl_fo_numbers();
+        max_cfl_observed = std::max(max_cfl_observed, final_stab_nums.max_cfl);
+        max_fo_observed  = std::max(max_fo_observed, final_stab_nums.max_fo);
+        max_mu_observed  = std::max(max_mu_observed, final_stab_nums.max_mu);
 
         if (summary_accumulator.last_recorded_step != step)
         {
@@ -1924,6 +1983,13 @@ int main(int argc, char* argv[])
         IO::write_csv(vorticity, case_param.root_dir + "/final/vorticity_" + std::to_string(runtime_final_step));
         IO::write_csv(p, case_param.root_dir + "/final/p_" + std::to_string(runtime_final_step));
         IO::write_csv(mu, case_param.root_dir + "/final/mu_" + std::to_string(runtime_final_step));
+        if (ns_solver.get_time_scheme() != TimeScheme2D::FE)
+        {
+            ns_solver.viscosity_update();
+            ns_solver.mu_shared_boundary_field_update();
+            ns_solver.stress_update();
+            ns_solver.tau_xy_shared_boundary_field_update();
+        }
         IO::write_csv(tau_xx, case_param.root_dir + "/final/tau_xx_" + std::to_string(runtime_final_step));
         IO::write_csv(tau_yy, case_param.root_dir + "/final/tau_yy_" + std::to_string(runtime_final_step));
         IO::write_csv(tau_xy, case_param.root_dir + "/final/tau_xy_" + std::to_string(runtime_final_step));
@@ -1936,6 +2002,19 @@ int main(int argc, char* argv[])
     point_probes.flush();
     section_integrals.flush();
 
+    if (should_record_paras)
+    {
+        case_param.paras_record.record("final_step", step)
+            .record_high_precision("final_time", current_time)
+            .record_high_precision("dt_last", last_dt)
+            .record("pressure_field_kind", pressure_field_kind)
+            .record_high_precision("max_cfl_observed", max_cfl_observed)
+            .record_high_precision("max_fo_observed", max_fo_observed)
+            .record_high_precision("final_cfl", final_stab_nums.max_cfl)
+            .record_high_precision("final_fo", final_stab_nums.max_fo)
+            .record_high_precision("max_mu_observed", max_mu_observed);
+    }
+
     write_summary_csv(case_param,
                       run_status,
                       diverged,
@@ -1945,8 +2024,18 @@ int main(int argc, char* argv[])
                       estimated_total_steps,
                       summary_accumulator,
                       steady_residual_final,
-                      steady_reached);
-    std::cout << "Simulation finished with run_status=" << run_status << std::endl;
+                      steady_reached,
+                      base_time_step_selection.selected_dt,
+                      pressure_field_kind,
+                      max_cfl_observed,
+                      max_fo_observed,
+                      final_stab_nums.max_cfl,
+                      final_stab_nums.max_fo,
+                      max_mu_observed);
+    std::cout << "Simulation finished with run_status=" << run_status << ", final_step=" << step
+              << ", final_time=" << std::setprecision(16) << current_time << ", dt_last=" << last_dt
+              << ", pressure_field_kind=" << pressure_field_kind << ", max_cfl_observed=" << max_cfl_observed
+              << ", max_fo_observed=" << max_fo_observed << std::endl;
 
     return diverged ? -1 : 0;
 }
