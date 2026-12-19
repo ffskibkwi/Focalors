@@ -159,6 +159,26 @@ void ScalarSolver2D::conv_cd2nd_diff_cd2nd_outer()
         double hx = domain->hx;
         double hy = domain->hy;
 
+        double hx_xneg_adj = hx;
+        double hx_xpos_adj = hx;
+        double hy_yneg_adj = hy;
+        double hy_ypos_adj = hy;
+        if (const auto adj_it = adjacency.find(domain); adj_it != adjacency.end())
+        {
+            if (const auto lit = adj_it->second.find(LocationType::XNegative); lit != adj_it->second.end())
+                hx_xneg_adj = lit->second->hx;
+            if (const auto lit = adj_it->second.find(LocationType::XPositive); lit != adj_it->second.end())
+                hx_xpos_adj = lit->second->hx;
+            if (const auto lit = adj_it->second.find(LocationType::YNegative); lit != adj_it->second.end())
+                hy_yneg_adj = lit->second->hy;
+            if (const auto lit = adj_it->second.find(LocationType::YPositive); lit != adj_it->second.end())
+                hy_ypos_adj = lit->second->hy;
+        }
+        const double hx_xneg_seam = (hx_xneg_adj == hx) ? hx : (0.5 * (hx + hx_xneg_adj));
+        const double hx_xpos_seam = (hx_xpos_adj == hx) ? hx : (0.5 * (hx + hx_xpos_adj));
+        const double hy_yneg_seam = (hy_yneg_adj == hy) ? hy : (0.5 * (hy + hy_yneg_adj));
+        const double hy_ypos_seam = (hy_ypos_adj == hy) ? hy : (0.5 * (hy + hy_ypos_adj));
+
         auto bound_cal_s = [&](int i, int j) {
             double u_ijk = u(i, j);
             double v_ijk = v(i, j);
@@ -171,10 +191,49 @@ void ScalarSolver2D::conv_cd2nd_diff_cd2nd_outer()
             double s_jm1 = j == 0 ? s_yneg_buffer[i] : s(i, j - 1);
             double s_jp1 = j == ny - 1 ? s_ypos_buffer[i] : s(i, j + 1);
 
-            double conv_x    = 0.5 / hx * (u_ip1 * (s_ip1 + s_ijk) - u_ijk * (s_im1 + s_ijk));
-            double conv_y    = 0.5 / hy * (v_jp1 * (s_jp1 + s_ijk) - v_ijk * (s_jm1 + s_ijk));
-            double diffuse_x = nr / hx / hx * (s_ip1 - 2.0 * s_ijk + s_im1);
-            double diffuse_y = nr / hy / hy * (s_jp1 - 2.0 * s_ijk + s_jm1);
+            double conv_x;
+            double diffuse_x;
+            if ((i == 0 && hx_xneg_adj != hx) || (i == nx - 1 && hx_xpos_adj != hx))
+            {
+                const double s_e = (i == nx - 1 && hx_xpos_adj != hx) ?
+                                       ((hx_xpos_adj * s_ijk + hx * s_ip1) / (hx + hx_xpos_adj)) :
+                                       (0.5 * (s_ip1 + s_ijk));
+                const double s_w = (i == 0 && hx_xneg_adj != hx) ?
+                                       ((hx * s_im1 + hx_xneg_adj * s_ijk) / (hx + hx_xneg_adj)) :
+                                       (0.5 * (s_im1 + s_ijk));
+                conv_x           = (u_ip1 * s_e - u_ijk * s_w) / hx;
+
+                const double dx_pos = (i == nx - 1) ? hx_xpos_seam : hx;
+                const double dx_neg = (i == 0) ? hx_xneg_seam : hx;
+                diffuse_x           = nr * ((s_ip1 - s_ijk) / dx_pos - (s_ijk - s_im1) / dx_neg) / hx;
+            }
+            else
+            {
+                conv_x    = 0.5 / hx * (u_ip1 * (s_ip1 + s_ijk) - u_ijk * (s_im1 + s_ijk));
+                diffuse_x = nr / hx / hx * (s_ip1 - 2.0 * s_ijk + s_im1);
+            }
+
+            double conv_y;
+            double diffuse_y;
+            if ((j == 0 && hy_yneg_adj != hy) || (j == ny - 1 && hy_ypos_adj != hy))
+            {
+                const double s_n = (j == ny - 1 && hy_ypos_adj != hy) ?
+                                       ((hy_ypos_adj * s_ijk + hy * s_jp1) / (hy + hy_ypos_adj)) :
+                                       (0.5 * (s_jp1 + s_ijk));
+                const double s_s = (j == 0 && hy_yneg_adj != hy) ?
+                                       ((hy * s_jm1 + hy_yneg_adj * s_ijk) / (hy + hy_yneg_adj)) :
+                                       (0.5 * (s_jm1 + s_ijk));
+                conv_y           = (v_jp1 * s_n - v_ijk * s_s) / hy;
+
+                const double dy_pos = (j == ny - 1) ? hy_ypos_seam : hy;
+                const double dy_neg = (j == 0) ? hy_yneg_seam : hy;
+                diffuse_y           = nr * ((s_jp1 - s_ijk) / dy_pos - (s_ijk - s_jm1) / dy_neg) / hy;
+            }
+            else
+            {
+                conv_y    = 0.5 / hy * (v_jp1 * (s_jp1 + s_ijk) - v_ijk * (s_jm1 + s_ijk));
+                diffuse_y = nr / hy / hy * (s_jp1 - 2.0 * s_ijk + s_jm1);
+            }
 
             s_temp(i, j) = s_ijk - dt * (conv_x + conv_y - diffuse_x - diffuse_y);
         };
@@ -280,6 +339,26 @@ void ScalarSolver2D::conv_uw1st_diff_cd2nd_outer_width1()
         double hx = domain->hx;
         double hy = domain->hy;
 
+        double hx_xneg_adj = hx;
+        double hx_xpos_adj = hx;
+        double hy_yneg_adj = hy;
+        double hy_ypos_adj = hy;
+        if (const auto adj_it = adjacency.find(domain); adj_it != adjacency.end())
+        {
+            if (const auto lit = adj_it->second.find(LocationType::XNegative); lit != adj_it->second.end())
+                hx_xneg_adj = lit->second->hx;
+            if (const auto lit = adj_it->second.find(LocationType::XPositive); lit != adj_it->second.end())
+                hx_xpos_adj = lit->second->hx;
+            if (const auto lit = adj_it->second.find(LocationType::YNegative); lit != adj_it->second.end())
+                hy_yneg_adj = lit->second->hy;
+            if (const auto lit = adj_it->second.find(LocationType::YPositive); lit != adj_it->second.end())
+                hy_ypos_adj = lit->second->hy;
+        }
+        const double hx_xneg_seam = (hx_xneg_adj == hx) ? hx : (0.5 * (hx + hx_xneg_adj));
+        const double hx_xpos_seam = (hx_xpos_adj == hx) ? hx : (0.5 * (hx + hx_xpos_adj));
+        const double hy_yneg_seam = (hy_yneg_adj == hy) ? hy : (0.5 * (hy + hy_yneg_adj));
+        const double hy_ypos_seam = (hy_ypos_adj == hy) ? hy : (0.5 * (hy + hy_ypos_adj));
+
         auto bound_cal_s = [&](int i, int j) {
             double u_ijk = u(i, j);
             double v_ijk = v(i, j);
@@ -312,8 +391,28 @@ void ScalarSolver2D::conv_uw1st_diff_cd2nd_outer_width1()
              * Stable as long as dt <= (Pe * h^2) / 6.
              */
 
-            double diffuse_x = nr / hx / hx * (s_ip1 - 2.0 * s_ijk + s_im1);
-            double diffuse_y = nr / hy / hy * (s_jp1 - 2.0 * s_ijk + s_jm1);
+            double diffuse_x;
+            if ((i == 0 && hx_xneg_adj != hx) || (i == nx - 1 && hx_xpos_adj != hx))
+            {
+                const double dx_pos = (i == nx - 1) ? hx_xpos_seam : hx;
+                const double dx_neg = (i == 0) ? hx_xneg_seam : hx;
+                diffuse_x           = nr * ((s_ip1 - s_ijk) / dx_pos - (s_ijk - s_im1) / dx_neg) / hx;
+            }
+            else
+            {
+                diffuse_x = nr / hx / hx * (s_ip1 - 2.0 * s_ijk + s_im1);
+            }
+            double diffuse_y;
+            if ((j == 0 && hy_yneg_adj != hy) || (j == ny - 1 && hy_ypos_adj != hy))
+            {
+                const double dy_pos = (j == ny - 1) ? hy_ypos_seam : hy;
+                const double dy_neg = (j == 0) ? hy_yneg_seam : hy;
+                diffuse_y           = nr * ((s_jp1 - s_ijk) / dy_pos - (s_ijk - s_jm1) / dy_neg) / hy;
+            }
+            else
+            {
+                diffuse_y = nr / hy / hy * (s_jp1 - 2.0 * s_ijk + s_jm1);
+            }
 
             s_temp(i, j) = s_ijk - dt * (conv_x + conv_y - diffuse_x - diffuse_y);
         };
@@ -421,6 +520,26 @@ void ScalarSolver2D::conv_uw1st_diff_cd2nd_outer_width2()
         double hx = domain->hx;
         double hy = domain->hy;
 
+        double hx_xneg_adj = hx;
+        double hx_xpos_adj = hx;
+        double hy_yneg_adj = hy;
+        double hy_ypos_adj = hy;
+        if (const auto adj_it = adjacency.find(domain); adj_it != adjacency.end())
+        {
+            if (const auto lit = adj_it->second.find(LocationType::XNegative); lit != adj_it->second.end())
+                hx_xneg_adj = lit->second->hx;
+            if (const auto lit = adj_it->second.find(LocationType::XPositive); lit != adj_it->second.end())
+                hx_xpos_adj = lit->second->hx;
+            if (const auto lit = adj_it->second.find(LocationType::YNegative); lit != adj_it->second.end())
+                hy_yneg_adj = lit->second->hy;
+            if (const auto lit = adj_it->second.find(LocationType::YPositive); lit != adj_it->second.end())
+                hy_ypos_adj = lit->second->hy;
+        }
+        const double hx_xneg_seam = (hx_xneg_adj == hx) ? hx : (0.5 * (hx + hx_xneg_adj));
+        const double hx_xpos_seam = (hx_xpos_adj == hx) ? hx : (0.5 * (hx + hx_xpos_adj));
+        const double hy_yneg_seam = (hy_yneg_adj == hy) ? hy : (0.5 * (hy + hy_yneg_adj));
+        const double hy_ypos_seam = (hy_ypos_adj == hy) ? hy : (0.5 * (hy + hy_ypos_adj));
+
         auto bound_cal_s = [&](int i, int j) {
             double u_ijk = u(i, j);
             double v_ijk = v(i, j);
@@ -453,8 +572,28 @@ void ScalarSolver2D::conv_uw1st_diff_cd2nd_outer_width2()
              * Stable as long as dt <= (Pe * h^2) / 6.
              */
 
-            double diffuse_x = nr / hx / hx * (s_ip1 - 2.0 * s_ijk + s_im1);
-            double diffuse_y = nr / hy / hy * (s_jp1 - 2.0 * s_ijk + s_jm1);
+            double diffuse_x;
+            if ((i == 0 && hx_xneg_adj != hx) || (i == nx - 1 && hx_xpos_adj != hx))
+            {
+                const double dx_pos = (i == nx - 1) ? hx_xpos_seam : hx;
+                const double dx_neg = (i == 0) ? hx_xneg_seam : hx;
+                diffuse_x           = nr * ((s_ip1 - s_ijk) / dx_pos - (s_ijk - s_im1) / dx_neg) / hx;
+            }
+            else
+            {
+                diffuse_x = nr / hx / hx * (s_ip1 - 2.0 * s_ijk + s_im1);
+            }
+            double diffuse_y;
+            if ((j == 0 && hy_yneg_adj != hy) || (j == ny - 1 && hy_ypos_adj != hy))
+            {
+                const double dy_pos = (j == ny - 1) ? hy_ypos_seam : hy;
+                const double dy_neg = (j == 0) ? hy_yneg_seam : hy;
+                diffuse_y           = nr * ((s_jp1 - s_ijk) / dy_pos - (s_ijk - s_jm1) / dy_neg) / hy;
+            }
+            else
+            {
+                diffuse_y = nr / hy / hy * (s_jp1 - 2.0 * s_ijk + s_jm1);
+            }
 
             s_temp(i, j) = s_ijk - dt * (conv_x + conv_y - diffuse_x - diffuse_y);
         };

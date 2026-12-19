@@ -2,6 +2,23 @@
 
 #include "boundary_2d_utils.h"
 
+#include <algorithm>
+#include <cmath>
+
+namespace
+{
+    inline double centered_derivative_3pt(double val_neg, double val_ctr, double val_pos, double h_neg, double h_pos)
+    {
+        if (std::abs(h_neg - h_pos) <= 1.0e-14 * std::max(h_neg, h_pos))
+            return (val_pos - val_neg) / (2.0 * h_neg);
+
+        const double h_neg_sq = h_neg * h_neg;
+        const double h_pos_sq = h_pos * h_pos;
+        return (h_neg_sq * val_pos + (h_pos_sq - h_neg_sq) * val_ctr - h_pos_sq * val_neg) /
+               (h_neg * h_pos * (h_neg + h_pos));
+    }
+} // namespace
+
 PhysicalPESolver2D::PhysicalPESolver2D(Variable2D*            in_u_var,
                                        Variable2D*            in_v_var,
                                        Variable2D*            in_p_var,
@@ -100,11 +117,44 @@ void PhysicalPESolver2D::calc_rhs()
         const double hx = domain->hx;
         const double hy = domain->hy;
 
+        double hx_xneg_seam = hx;
+        double hx_xpos_seam = hx;
+        double hy_yneg_seam = hy;
+        double hy_ypos_seam = hy;
+        if (const auto adj_it = adjacency.find(domain); adj_it != adjacency.end())
+        {
+            if (const auto lit = adj_it->second.find(LocationType::XNegative); lit != adj_it->second.end())
+            {
+                const double adj_hx = lit->second->hx;
+                hx_xneg_seam        = (adj_hx == hx) ? hx : (0.5 * (hx + adj_hx));
+            }
+            if (const auto lit = adj_it->second.find(LocationType::XPositive); lit != adj_it->second.end())
+            {
+                const double adj_hx = lit->second->hx;
+                hx_xpos_seam        = (adj_hx == hx) ? hx : (0.5 * (hx + adj_hx));
+            }
+            if (const auto lit = adj_it->second.find(LocationType::YNegative); lit != adj_it->second.end())
+            {
+                const double adj_hy = lit->second->hy;
+                hy_yneg_seam        = (adj_hy == hy) ? hy : (0.5 * (hy + adj_hy));
+            }
+            if (const auto lit = adj_it->second.find(LocationType::YPositive); lit != adj_it->second.end())
+            {
+                const double adj_hy = lit->second->hy;
+                hy_ypos_seam        = (adj_hy == hy) ? hy : (0.5 * (hy + adj_hy));
+            }
+        }
+
         OPENMP_PARALLEL_FOR()
         for (int i = 0; i < nx; ++i)
         {
+            const double h_neg_x = (i == 0) ? hx_xneg_seam : hx;
+            const double h_pos_x = (i == nx - 1) ? hx_xpos_seam : hx;
             for (int j = 0; j < ny; ++j)
             {
+                const double h_neg_y = (j == 0) ? hy_yneg_seam : hy;
+                const double h_pos_y = (j == ny - 1) ? hy_ypos_seam : hy;
+
                 const double u_ij  = u(i, j);
                 const double u_ip1 = i == nx - 1 ? u_xpos_buffer[j] : u(i + 1, j);
                 const double u_jm1 = j == 0 ? u_yneg_buffer[i] : u(i, j - 1);
@@ -116,7 +166,15 @@ void PhysicalPESolver2D::calc_rhs()
                                                        (j == ny - 1 ? u_ypos_buffer[i + 1] : u(i + 1, j + 1));
 
                 dudx(i, j) = (u_ip1 - u_ij) / hx;
-                dudy(i, j) = (u_jp1 + u_ip1_jp1 - u_jm1 - u_ip1_jm1) / (4.0 * hy);
+                if (h_neg_y == hy && h_pos_y == hy)
+                {
+                    dudy(i, j) = (u_jp1 + u_ip1_jp1 - u_jm1 - u_ip1_jm1) / (4.0 * hy);
+                }
+                else
+                {
+                    dudy(i, j) = centered_derivative_3pt(
+                        0.5 * (u_jm1 + u_ip1_jm1), 0.5 * (u_ij + u_ip1), 0.5 * (u_jp1 + u_ip1_jp1), h_neg_y, h_pos_y);
+                }
 
                 const double v_ij  = v(i, j);
                 const double v_im1 = i == 0 ? v_xneg_buffer[j] : v(i - 1, j);
@@ -128,7 +186,15 @@ void PhysicalPESolver2D::calc_rhs()
                 const double v_ip1_jp1 = i == nx - 1 ? (j == ny - 1 ? v_xpos_ypos_corner : v_xpos_buffer[j + 1]) :
                                                        (j == ny - 1 ? v_ypos_buffer[i + 1] : v(i + 1, j + 1));
 
-                dvdx(i, j) = (v_ip1 + v_ip1_jp1 - v_im1 - v_im1_jp1) / (4.0 * hx);
+                if (h_neg_x == hx && h_pos_x == hx)
+                {
+                    dvdx(i, j) = (v_ip1 + v_ip1_jp1 - v_im1 - v_im1_jp1) / (4.0 * hx);
+                }
+                else
+                {
+                    dvdx(i, j) = centered_derivative_3pt(
+                        0.5 * (v_im1 + v_im1_jp1), 0.5 * (v_ij + v_jp1), 0.5 * (v_ip1 + v_ip1_jp1), h_neg_x, h_pos_x);
+                }
                 dvdy(i, j) = (v_jp1 - v_ij) / hy;
 
                 p(i, j) = -rho * (dudx(i, j) * dudx(i, j) + 2.0 * dudy(i, j) * dvdx(i, j) + dvdy(i, j) * dvdy(i, j));

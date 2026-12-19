@@ -183,6 +183,34 @@ void ScalarSolver3D::conv_cd2nd_diff_cd2nd_outer()
         double hy = domain->hy;
         double hz = domain->hz;
 
+        double hx_xneg_adj = hx;
+        double hx_xpos_adj = hx;
+        double hy_yneg_adj = hy;
+        double hy_ypos_adj = hy;
+        double hz_zneg_adj = hz;
+        double hz_zpos_adj = hz;
+        if (const auto adj_it = adjacency.find(domain); adj_it != adjacency.end())
+        {
+            if (const auto lit = adj_it->second.find(LocationType::XNegative); lit != adj_it->second.end())
+                hx_xneg_adj = lit->second->hx;
+            if (const auto lit = adj_it->second.find(LocationType::XPositive); lit != adj_it->second.end())
+                hx_xpos_adj = lit->second->hx;
+            if (const auto lit = adj_it->second.find(LocationType::YNegative); lit != adj_it->second.end())
+                hy_yneg_adj = lit->second->hy;
+            if (const auto lit = adj_it->second.find(LocationType::YPositive); lit != adj_it->second.end())
+                hy_ypos_adj = lit->second->hy;
+            if (const auto lit = adj_it->second.find(LocationType::ZNegative); lit != adj_it->second.end())
+                hz_zneg_adj = lit->second->hz;
+            if (const auto lit = adj_it->second.find(LocationType::ZPositive); lit != adj_it->second.end())
+                hz_zpos_adj = lit->second->hz;
+        }
+        const double hx_xneg_seam = (hx_xneg_adj == hx) ? hx : (0.5 * (hx + hx_xneg_adj));
+        const double hx_xpos_seam = (hx_xpos_adj == hx) ? hx : (0.5 * (hx + hx_xpos_adj));
+        const double hy_yneg_seam = (hy_yneg_adj == hy) ? hy : (0.5 * (hy + hy_yneg_adj));
+        const double hy_ypos_seam = (hy_ypos_adj == hy) ? hy : (0.5 * (hy + hy_ypos_adj));
+        const double hz_zneg_seam = (hz_zneg_adj == hz) ? hz : (0.5 * (hz + hz_zneg_adj));
+        const double hz_zpos_seam = (hz_zpos_adj == hz) ? hz : (0.5 * (hz + hz_zpos_adj));
+
         auto bound_cal_s = [&](int i, int j, int k) {
             double u_ijk = u(i, j, k);
             double v_ijk = v(i, j, k);
@@ -199,12 +227,71 @@ void ScalarSolver3D::conv_cd2nd_diff_cd2nd_outer()
             double s_km1 = k == 0 ? s_zneg_buffer(i, j) : s(i, j, k - 1);
             double s_kp1 = k == nz - 1 ? s_zpos_buffer(i, j) : s(i, j, k + 1);
 
-            double conv_x    = 0.5 / hx * (u_ip1 * (s_ip1 + s_ijk) - u_ijk * (s_im1 + s_ijk));
-            double conv_y    = 0.5 / hy * (v_jp1 * (s_jp1 + s_ijk) - v_ijk * (s_jm1 + s_ijk));
-            double conv_z    = 0.5 / hz * (w_kp1 * (s_kp1 + s_ijk) - w_ijk * (s_km1 + s_ijk));
-            double diffuse_x = nr / hx / hx * (s_ip1 - 2.0 * s_ijk + s_im1);
-            double diffuse_y = nr / hy / hy * (s_jp1 - 2.0 * s_ijk + s_jm1);
-            double diffuse_z = nr / hz / hz * (s_kp1 - 2.0 * s_ijk + s_km1);
+            double conv_x;
+            double diffuse_x;
+            if ((i == 0 && hx_xneg_adj != hx) || (i == nx - 1 && hx_xpos_adj != hx))
+            {
+                const double s_e = (i == nx - 1 && hx_xpos_adj != hx) ?
+                                       ((hx_xpos_adj * s_ijk + hx * s_ip1) / (hx + hx_xpos_adj)) :
+                                       (0.5 * (s_ip1 + s_ijk));
+                const double s_w = (i == 0 && hx_xneg_adj != hx) ?
+                                       ((hx * s_im1 + hx_xneg_adj * s_ijk) / (hx + hx_xneg_adj)) :
+                                       (0.5 * (s_im1 + s_ijk));
+                conv_x           = (u_ip1 * s_e - u_ijk * s_w) / hx;
+
+                const double dx_pos = (i == nx - 1) ? hx_xpos_seam : hx;
+                const double dx_neg = (i == 0) ? hx_xneg_seam : hx;
+                diffuse_x           = nr * ((s_ip1 - s_ijk) / dx_pos - (s_ijk - s_im1) / dx_neg) / hx;
+            }
+            else
+            {
+                conv_x    = 0.5 / hx * (u_ip1 * (s_ip1 + s_ijk) - u_ijk * (s_im1 + s_ijk));
+                diffuse_x = nr / hx / hx * (s_ip1 - 2.0 * s_ijk + s_im1);
+            }
+
+            double conv_y;
+            double diffuse_y;
+            if ((j == 0 && hy_yneg_adj != hy) || (j == ny - 1 && hy_ypos_adj != hy))
+            {
+                const double s_n = (j == ny - 1 && hy_ypos_adj != hy) ?
+                                       ((hy_ypos_adj * s_ijk + hy * s_jp1) / (hy + hy_ypos_adj)) :
+                                       (0.5 * (s_jp1 + s_ijk));
+                const double s_s = (j == 0 && hy_yneg_adj != hy) ?
+                                       ((hy * s_jm1 + hy_yneg_adj * s_ijk) / (hy + hy_yneg_adj)) :
+                                       (0.5 * (s_jm1 + s_ijk));
+                conv_y           = (v_jp1 * s_n - v_ijk * s_s) / hy;
+
+                const double dy_pos = (j == ny - 1) ? hy_ypos_seam : hy;
+                const double dy_neg = (j == 0) ? hy_yneg_seam : hy;
+                diffuse_y           = nr * ((s_jp1 - s_ijk) / dy_pos - (s_ijk - s_jm1) / dy_neg) / hy;
+            }
+            else
+            {
+                conv_y    = 0.5 / hy * (v_jp1 * (s_jp1 + s_ijk) - v_ijk * (s_jm1 + s_ijk));
+                diffuse_y = nr / hy / hy * (s_jp1 - 2.0 * s_ijk + s_jm1);
+            }
+
+            double conv_z;
+            double diffuse_z;
+            if ((k == 0 && hz_zneg_adj != hz) || (k == nz - 1 && hz_zpos_adj != hz))
+            {
+                const double s_u = (k == nz - 1 && hz_zpos_adj != hz) ?
+                                       ((hz_zpos_adj * s_ijk + hz * s_kp1) / (hz + hz_zpos_adj)) :
+                                       (0.5 * (s_kp1 + s_ijk));
+                const double s_d = (k == 0 && hz_zneg_adj != hz) ?
+                                       ((hz * s_km1 + hz_zneg_adj * s_ijk) / (hz + hz_zneg_adj)) :
+                                       (0.5 * (s_km1 + s_ijk));
+                conv_z           = (w_kp1 * s_u - w_ijk * s_d) / hz;
+
+                const double dz_pos = (k == nz - 1) ? hz_zpos_seam : hz;
+                const double dz_neg = (k == 0) ? hz_zneg_seam : hz;
+                diffuse_z           = nr * ((s_kp1 - s_ijk) / dz_pos - (s_ijk - s_km1) / dz_neg) / hz;
+            }
+            else
+            {
+                conv_z    = 0.5 / hz * (w_kp1 * (s_kp1 + s_ijk) - w_ijk * (s_km1 + s_ijk));
+                diffuse_z = nr / hz / hz * (s_kp1 - 2.0 * s_ijk + s_km1);
+            }
 
             s_temp(i, j, k) = s_ijk - dt * (conv_x + conv_y + conv_z - diffuse_x - diffuse_y - diffuse_z);
         };
@@ -347,6 +434,34 @@ void ScalarSolver3D::conv_uw1st_diff_cd2nd_outer_width1()
         double hy = domain->hy;
         double hz = domain->hz;
 
+        double hx_xneg_adj = hx;
+        double hx_xpos_adj = hx;
+        double hy_yneg_adj = hy;
+        double hy_ypos_adj = hy;
+        double hz_zneg_adj = hz;
+        double hz_zpos_adj = hz;
+        if (const auto adj_it = adjacency.find(domain); adj_it != adjacency.end())
+        {
+            if (const auto lit = adj_it->second.find(LocationType::XNegative); lit != adj_it->second.end())
+                hx_xneg_adj = lit->second->hx;
+            if (const auto lit = adj_it->second.find(LocationType::XPositive); lit != adj_it->second.end())
+                hx_xpos_adj = lit->second->hx;
+            if (const auto lit = adj_it->second.find(LocationType::YNegative); lit != adj_it->second.end())
+                hy_yneg_adj = lit->second->hy;
+            if (const auto lit = adj_it->second.find(LocationType::YPositive); lit != adj_it->second.end())
+                hy_ypos_adj = lit->second->hy;
+            if (const auto lit = adj_it->second.find(LocationType::ZNegative); lit != adj_it->second.end())
+                hz_zneg_adj = lit->second->hz;
+            if (const auto lit = adj_it->second.find(LocationType::ZPositive); lit != adj_it->second.end())
+                hz_zpos_adj = lit->second->hz;
+        }
+        const double hx_xneg_seam = (hx_xneg_adj == hx) ? hx : (0.5 * (hx + hx_xneg_adj));
+        const double hx_xpos_seam = (hx_xpos_adj == hx) ? hx : (0.5 * (hx + hx_xpos_adj));
+        const double hy_yneg_seam = (hy_yneg_adj == hy) ? hy : (0.5 * (hy + hy_yneg_adj));
+        const double hy_ypos_seam = (hy_ypos_adj == hy) ? hy : (0.5 * (hy + hy_ypos_adj));
+        const double hz_zneg_seam = (hz_zneg_adj == hz) ? hz : (0.5 * (hz + hz_zneg_adj));
+        const double hz_zpos_seam = (hz_zpos_adj == hz) ? hz : (0.5 * (hz + hz_zpos_adj));
+
         auto bound_cal_s = [&](int i, int j, int k) {
             double u_ijk = u(i, j, k);
             double v_ijk = v(i, j, k);
@@ -387,9 +502,39 @@ void ScalarSolver3D::conv_uw1st_diff_cd2nd_outer_width1()
              * Stable as long as dt <= (Pe * h^2) / 6.
              */
 
-            double diffuse_x = nr / hx / hx * (s_ip1 - 2.0 * s_ijk + s_im1);
-            double diffuse_y = nr / hy / hy * (s_jp1 - 2.0 * s_ijk + s_jm1);
-            double diffuse_z = nr / hz / hz * (s_kp1 - 2.0 * s_ijk + s_km1);
+            double diffuse_x;
+            if ((i == 0 && hx_xneg_adj != hx) || (i == nx - 1 && hx_xpos_adj != hx))
+            {
+                const double dx_pos = (i == nx - 1) ? hx_xpos_seam : hx;
+                const double dx_neg = (i == 0) ? hx_xneg_seam : hx;
+                diffuse_x           = nr * ((s_ip1 - s_ijk) / dx_pos - (s_ijk - s_im1) / dx_neg) / hx;
+            }
+            else
+            {
+                diffuse_x = nr / hx / hx * (s_ip1 - 2.0 * s_ijk + s_im1);
+            }
+            double diffuse_y;
+            if ((j == 0 && hy_yneg_adj != hy) || (j == ny - 1 && hy_ypos_adj != hy))
+            {
+                const double dy_pos = (j == ny - 1) ? hy_ypos_seam : hy;
+                const double dy_neg = (j == 0) ? hy_yneg_seam : hy;
+                diffuse_y           = nr * ((s_jp1 - s_ijk) / dy_pos - (s_ijk - s_jm1) / dy_neg) / hy;
+            }
+            else
+            {
+                diffuse_y = nr / hy / hy * (s_jp1 - 2.0 * s_ijk + s_jm1);
+            }
+            double diffuse_z;
+            if ((k == 0 && hz_zneg_adj != hz) || (k == nz - 1 && hz_zpos_adj != hz))
+            {
+                const double dz_pos = (k == nz - 1) ? hz_zpos_seam : hz;
+                const double dz_neg = (k == 0) ? hz_zneg_seam : hz;
+                diffuse_z           = nr * ((s_kp1 - s_ijk) / dz_pos - (s_ijk - s_km1) / dz_neg) / hz;
+            }
+            else
+            {
+                diffuse_z = nr / hz / hz * (s_kp1 - 2.0 * s_ijk + s_km1);
+            }
 
             s_temp(i, j, k) = s_ijk - dt * (conv_x + conv_y + conv_z - diffuse_x - diffuse_y - diffuse_z);
         };
@@ -539,6 +684,34 @@ void ScalarSolver3D::conv_uw1st_diff_cd2nd_outer_width2()
         double hy = domain->hy;
         double hz = domain->hz;
 
+        double hx_xneg_adj = hx;
+        double hx_xpos_adj = hx;
+        double hy_yneg_adj = hy;
+        double hy_ypos_adj = hy;
+        double hz_zneg_adj = hz;
+        double hz_zpos_adj = hz;
+        if (const auto adj_it = adjacency.find(domain); adj_it != adjacency.end())
+        {
+            if (const auto lit = adj_it->second.find(LocationType::XNegative); lit != adj_it->second.end())
+                hx_xneg_adj = lit->second->hx;
+            if (const auto lit = adj_it->second.find(LocationType::XPositive); lit != adj_it->second.end())
+                hx_xpos_adj = lit->second->hx;
+            if (const auto lit = adj_it->second.find(LocationType::YNegative); lit != adj_it->second.end())
+                hy_yneg_adj = lit->second->hy;
+            if (const auto lit = adj_it->second.find(LocationType::YPositive); lit != adj_it->second.end())
+                hy_ypos_adj = lit->second->hy;
+            if (const auto lit = adj_it->second.find(LocationType::ZNegative); lit != adj_it->second.end())
+                hz_zneg_adj = lit->second->hz;
+            if (const auto lit = adj_it->second.find(LocationType::ZPositive); lit != adj_it->second.end())
+                hz_zpos_adj = lit->second->hz;
+        }
+        const double hx_xneg_seam = (hx_xneg_adj == hx) ? hx : (0.5 * (hx + hx_xneg_adj));
+        const double hx_xpos_seam = (hx_xpos_adj == hx) ? hx : (0.5 * (hx + hx_xpos_adj));
+        const double hy_yneg_seam = (hy_yneg_adj == hy) ? hy : (0.5 * (hy + hy_yneg_adj));
+        const double hy_ypos_seam = (hy_ypos_adj == hy) ? hy : (0.5 * (hy + hy_ypos_adj));
+        const double hz_zneg_seam = (hz_zneg_adj == hz) ? hz : (0.5 * (hz + hz_zneg_adj));
+        const double hz_zpos_seam = (hz_zpos_adj == hz) ? hz : (0.5 * (hz + hz_zpos_adj));
+
         auto bound_cal_s = [&](int i, int j, int k) {
             double u_ijk = u(i, j, k);
             double v_ijk = v(i, j, k);
@@ -579,9 +752,39 @@ void ScalarSolver3D::conv_uw1st_diff_cd2nd_outer_width2()
              * Stable as long as dt <= (Pe * h^2) / 6.
              */
 
-            double diffuse_x = nr / hx / hx * (s_ip1 - 2.0 * s_ijk + s_im1);
-            double diffuse_y = nr / hy / hy * (s_jp1 - 2.0 * s_ijk + s_jm1);
-            double diffuse_z = nr / hz / hz * (s_kp1 - 2.0 * s_ijk + s_km1);
+            double diffuse_x;
+            if ((i == 0 && hx_xneg_adj != hx) || (i == nx - 1 && hx_xpos_adj != hx))
+            {
+                const double dx_pos = (i == nx - 1) ? hx_xpos_seam : hx;
+                const double dx_neg = (i == 0) ? hx_xneg_seam : hx;
+                diffuse_x           = nr * ((s_ip1 - s_ijk) / dx_pos - (s_ijk - s_im1) / dx_neg) / hx;
+            }
+            else
+            {
+                diffuse_x = nr / hx / hx * (s_ip1 - 2.0 * s_ijk + s_im1);
+            }
+            double diffuse_y;
+            if ((j == 0 && hy_yneg_adj != hy) || (j == ny - 1 && hy_ypos_adj != hy))
+            {
+                const double dy_pos = (j == ny - 1) ? hy_ypos_seam : hy;
+                const double dy_neg = (j == 0) ? hy_yneg_seam : hy;
+                diffuse_y           = nr * ((s_jp1 - s_ijk) / dy_pos - (s_ijk - s_jm1) / dy_neg) / hy;
+            }
+            else
+            {
+                diffuse_y = nr / hy / hy * (s_jp1 - 2.0 * s_ijk + s_jm1);
+            }
+            double diffuse_z;
+            if ((k == 0 && hz_zneg_adj != hz) || (k == nz - 1 && hz_zpos_adj != hz))
+            {
+                const double dz_pos = (k == nz - 1) ? hz_zpos_seam : hz;
+                const double dz_neg = (k == 0) ? hz_zneg_seam : hz;
+                diffuse_z           = nr * ((s_kp1 - s_ijk) / dz_pos - (s_ijk - s_km1) / dz_neg) / hz;
+            }
+            else
+            {
+                diffuse_z = nr / hz / hz * (s_kp1 - 2.0 * s_ijk + s_km1);
+            }
 
             s_temp(i, j, k) = s_ijk - dt * (conv_x + conv_y + conv_z - diffuse_x - diffuse_y - diffuse_z);
         };

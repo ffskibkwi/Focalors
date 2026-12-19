@@ -188,6 +188,27 @@ void MHDModule2D::solveElectricPotential()
         const double hx = domain->hx;
         const double hy = domain->hy;
 
+        auto&  phi_type_map = m_phiVar->boundary_type_map[domain];
+        double hx_xneg_adj  = hx;
+        double hx_xpos_adj  = hx;
+        double hy_yneg_adj  = hy;
+        double hy_ypos_adj  = hy;
+        if (const auto adj_it = m_adjacency.find(domain); adj_it != m_adjacency.end())
+        {
+            if (phi_type_map[LocationType::XNegative] == PDEBoundaryType::Adjacented)
+                if (const auto lit = adj_it->second.find(LocationType::XNegative); lit != adj_it->second.end())
+                    hx_xneg_adj = lit->second->get_hx();
+            if (phi_type_map[LocationType::XPositive] == PDEBoundaryType::Adjacented)
+                if (const auto lit = adj_it->second.find(LocationType::XPositive); lit != adj_it->second.end())
+                    hx_xpos_adj = lit->second->get_hx();
+            if (phi_type_map[LocationType::YNegative] == PDEBoundaryType::Adjacented)
+                if (const auto lit = adj_it->second.find(LocationType::YNegative); lit != adj_it->second.end())
+                    hy_yneg_adj = lit->second->get_hy();
+            if (phi_type_map[LocationType::YPositive] == PDEBoundaryType::Adjacented)
+                if (const auto lit = adj_it->second.find(LocationType::YPositive); lit != adj_it->second.end())
+                    hy_ypos_adj = lit->second->get_hy();
+        }
+
         double* v_xneg_buffer    = m_vVar->buffer_map[domain][LocationType::XNegative];
         double* v_xpos_buffer    = m_vVar->buffer_map[domain][LocationType::XPositive];
         double* v_yneg_buffer    = m_vVar->buffer_map[domain][LocationType::YNegative];
@@ -228,11 +249,48 @@ void MHDModule2D::solveElectricPotential()
                 double u_c_x_jp1 = 0.5 * (get_u(i, j + 1) + get_u(i + 1, j + 1));
                 double u_c_x_jm1 = 0.5 * (get_u(i, j - 1) + get_u(i + 1, j - 1));
 
-                double dv_dx = (v_c_y_ip1 - v_c_y_im1) / (2.0 * hx);
-                double du_dy = (u_c_x_jp1 - u_c_x_jm1) / (2.0 * hy);
+                double dv_dx;
+                if ((i == 0 && hx_xneg_adj != hx) || (i == nx - 1 && hx_xpos_adj != hx))
+                {
+                    const double v_c_i = 0.5 * (get_v(i, j) + get_v(i, j + 1));
+                    const double v_on_u_right =
+                        (i == nx - 1 && hx_xpos_adj != hx) ?
+                            ((hx_xpos_adj * v_c_i + hx * v_c_y_ip1) / (hx + hx_xpos_adj)) :
+                            (0.5 * (v_c_i + v_c_y_ip1));
+                    const double v_on_u_left =
+                        (i == 0 && hx_xneg_adj != hx) ?
+                            ((hx * v_c_y_im1 + hx_xneg_adj * v_c_i) / (hx + hx_xneg_adj)) :
+                            (0.5 * (v_c_y_im1 + v_c_i));
+                    dv_dx = (v_on_u_right - v_on_u_left) / hx;
+                }
+                else
+                {
+                    dv_dx = (v_c_y_ip1 - v_c_y_im1) / (2.0 * hx);
+                }
 
-                // Compute RHS = div(u×B) = Bz*(dv/dx - du/dy) * hx * hy (scaled by cell area for Poisson solver)
-                rhs(i, j) = m_Bz * (dv_dx - du_dy) * hx * hy;
+                double du_dy;
+                if ((j == 0 && hy_yneg_adj != hy) || (j == ny - 1 && hy_ypos_adj != hy))
+                {
+                    const double u_c_j = 0.5 * (get_u(i, j) + get_u(i + 1, j));
+                    const double u_on_v_top =
+                        (j == ny - 1 && hy_ypos_adj != hy) ?
+                            ((hy_ypos_adj * u_c_j + hy * u_c_x_jp1) / (hy + hy_ypos_adj)) :
+                            (0.5 * (u_c_j + u_c_x_jp1));
+                    const double u_on_v_bot =
+                        (j == 0 && hy_yneg_adj != hy) ?
+                            ((hy * u_c_x_jm1 + hy_yneg_adj * u_c_j) / (hy + hy_yneg_adj)) :
+                            (0.5 * (u_c_x_jm1 + u_c_j));
+                    du_dy = (u_on_v_top - u_on_v_bot) / hy;
+                }
+                else
+                {
+                    du_dy = (u_c_x_jp1 - u_c_x_jm1) / (2.0 * hy);
+                }
+
+                // Compute RHS = div(u x B) = Bz * (dv/dx - du/dy).
+                // ConcatPoissonSolver2D::solve() solves nabla^2 phi = rhs directly
+                // (applying boundary_assembly() and multiplying by hx^2 internally).
+                rhs(i, j) = m_Bz * (dv_dx - du_dy);
             }
         }
     }
@@ -372,6 +430,8 @@ void MHDModule2D::updateCurrentDensity()
 
         const PDEBoundaryType phi_xneg_type = phi_type_map[LocationType::XNegative];
         const PDEBoundaryType phi_yneg_type = phi_type_map[LocationType::YNegative];
+        double                hx_xneg_adj   = hx;
+        double                hy_yneg_adj   = hy;
         double                hx_xneg_seam  = hx;
         double                hy_yneg_seam  = hy;
         if (const auto adj_it = m_adjacency.find(domain); adj_it != m_adjacency.end())
@@ -380,16 +440,16 @@ void MHDModule2D::updateCurrentDensity()
             {
                 if (const auto lit = adj_it->second.find(LocationType::XNegative); lit != adj_it->second.end())
                 {
-                    const double adj_hx = lit->second->get_hx();
-                    hx_xneg_seam        = (adj_hx == hx) ? hx : (0.5 * (hx + adj_hx));
+                    hx_xneg_adj  = lit->second->get_hx();
+                    hx_xneg_seam = (hx_xneg_adj == hx) ? hx : (0.5 * (hx + hx_xneg_adj));
                 }
             }
             if (phi_yneg_type == PDEBoundaryType::Adjacented)
             {
                 if (const auto lit = adj_it->second.find(LocationType::YNegative); lit != adj_it->second.end())
                 {
-                    const double adj_hy = lit->second->get_hy();
-                    hy_yneg_seam        = (adj_hy == hy) ? hy : (0.5 * (hy + adj_hy));
+                    hy_yneg_adj  = lit->second->get_hy();
+                    hy_yneg_seam = (hy_yneg_adj == hy) ? hy : (0.5 * (hy + hy_yneg_adj));
                 }
             }
         }
@@ -415,8 +475,18 @@ void MHDModule2D::updateCurrentDensity()
                     const double dx_face = (i == 0 && phi_xneg_type == PDEBoundaryType::Adjacented) ? hx_xneg_seam : hx;
                     dphi_dx              = (phi(i, j) - phi_im1) / dx_face;
                 }
-                double v_on_u = 0.25 * (get_v(i - 1, j) + get_v(i, j) + get_v(i - 1, j + 1) + get_v(i, j + 1));
-                jx(i, j)      = -dphi_dx + v_on_u * m_Bz;
+                double v_on_u;
+                if (i == 0 && phi_xneg_type == PDEBoundaryType::Adjacented && hx_xneg_adj != hx)
+                {
+                    const double v_c_im1 = 0.5 * (get_v(-1, j) + get_v(-1, j + 1));
+                    const double v_c_i   = 0.5 * (get_v(0, j) + get_v(0, j + 1));
+                    v_on_u               = (hx * v_c_im1 + hx_xneg_adj * v_c_i) / (hx + hx_xneg_adj);
+                }
+                else
+                {
+                    v_on_u = 0.25 * (get_v(i - 1, j) + get_v(i, j) + get_v(i - 1, j + 1) + get_v(i, j + 1));
+                }
+                jx(i, j) = -dphi_dx + v_on_u * m_Bz;
 
                 // Jy at YFace (collocated with v)
                 double dphi_dy = 0.0;
@@ -434,8 +504,18 @@ void MHDModule2D::updateCurrentDensity()
                     const double dy_face = (j == 0 && phi_yneg_type == PDEBoundaryType::Adjacented) ? hy_yneg_seam : hy;
                     dphi_dy              = (phi(i, j) - phi_jm1) / dy_face;
                 }
-                double u_on_v = 0.25 * (get_u(i, j - 1) + get_u(i + 1, j - 1) + get_u(i, j) + get_u(i + 1, j));
-                jy(i, j)      = -dphi_dy - u_on_v * m_Bz;
+                double u_on_v;
+                if (j == 0 && phi_yneg_type == PDEBoundaryType::Adjacented && hy_yneg_adj != hy)
+                {
+                    const double u_c_jm1 = 0.5 * (get_u(i, -1) + get_u(i + 1, -1));
+                    const double u_c_j   = 0.5 * (get_u(i, 0) + get_u(i + 1, 0));
+                    u_on_v               = (hy * u_c_jm1 + hy_yneg_adj * u_c_j) / (hy + hy_yneg_adj);
+                }
+                else
+                {
+                    u_on_v = 0.25 * (get_u(i, j - 1) + get_u(i + 1, j - 1) + get_u(i, j) + get_u(i + 1, j));
+                }
+                jy(i, j) = -dphi_dy - u_on_v * m_Bz;
 
                 // Jz at center
                 double u_c = 0.5 * (get_u(i, j) + get_u(i + 1, j));
@@ -471,19 +551,41 @@ void MHDModule2D::applyLorentzForce()
             field2&       v  = *m_vFieldMap[domain];
             const field2& jz = *m_jzFieldMap[domain];
 
-            const int nx = domain->get_nx();
-            const int ny = domain->get_ny();
+            const int    nx = domain->get_nx();
+            const int    ny = domain->get_ny();
+            const double hx = domain->get_hx();
+            const double hy = domain->get_hy();
+
+            double hx_xneg_adj = hx;
+            double hy_yneg_adj = hy;
+            if (const auto adj_it = m_adjacency.find(domain); adj_it != m_adjacency.end())
+            {
+                if (const auto lit = adj_it->second.find(LocationType::XNegative); lit != adj_it->second.end())
+                    hx_xneg_adj = lit->second->get_hx();
+                if (const auto lit = adj_it->second.find(LocationType::YNegative); lit != adj_it->second.end())
+                    hy_yneg_adj = lit->second->get_hy();
+            }
 
             if (coef_u != 0.0)
             {
                 const double* jz_xneg_buffer = m_jzVar->buffer_map[domain][LocationType::XNegative];
+                const double  w_xneg_prev    = (hx_xneg_adj == hx) ? 0.5 : (hx / (hx + hx_xneg_adj));
+                const double  w_xneg_curr    = (hx_xneg_adj == hx) ? 0.5 : (hx_xneg_adj / (hx + hx_xneg_adj));
                 OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
                 for (int i = 0; i < nx; i++)
                 {
                     if (i == 0)
                     {
-                        for (int j = 0; j < ny; j++)
-                            u(0, j) += coef_u * (jz_xneg_buffer[j] + jz(0, j));
+                        if (hx_xneg_adj != hx)
+                        {
+                            for (int j = 0; j < ny; j++)
+                                u(0, j) += (2.0 * coef_u) * (w_xneg_prev * jz_xneg_buffer[j] + w_xneg_curr * jz(0, j));
+                        }
+                        else
+                        {
+                            for (int j = 0; j < ny; j++)
+                                u(0, j) += coef_u * (jz_xneg_buffer[j] + jz(0, j));
+                        }
                     }
                     else
                     {
@@ -496,10 +598,15 @@ void MHDModule2D::applyLorentzForce()
             if (coef_v != 0.0)
             {
                 const double* jz_yneg_buffer = m_jzVar->buffer_map[domain][LocationType::YNegative];
+                const double  w_yneg_prev    = (hy_yneg_adj == hy) ? 0.5 : (hy / (hy + hy_yneg_adj));
+                const double  w_yneg_curr    = (hy_yneg_adj == hy) ? 0.5 : (hy_yneg_adj / (hy + hy_yneg_adj));
                 OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
                 for (int i = 0; i < nx; i++)
                 {
-                    v(i, 0) += coef_v * (jz_yneg_buffer[i] + jz(i, 0));
+                    if (hy_yneg_adj != hy)
+                        v(i, 0) += (2.0 * coef_v) * (w_yneg_prev * jz_yneg_buffer[i] + w_yneg_curr * jz(i, 0));
+                    else
+                        v(i, 0) += coef_v * (jz_yneg_buffer[i] + jz(i, 0));
                     for (int j = 1; j < ny; j++)
                         v(i, j) += coef_v * (jz(i, j - 1) + jz(i, j));
                 }
@@ -579,6 +686,21 @@ void MHDModule2D::applyLorentzForce()
         // Interpolate J to edges and add Lorentz force to predicted velocity.
         // NOTE: At this point in NS predictor step, u/v have been swapped to u_temp/v_temp already.
         // We directly add to current u/v fields.
+        const double hx          = domain->get_hx();
+        const double hy          = domain->get_hy();
+        double       hx_xneg_adj = hx;
+        double       hy_yneg_adj = hy;
+        if (const auto adj_it = m_adjacency.find(domain); adj_it != m_adjacency.end())
+        {
+            if (const auto lit = adj_it->second.find(LocationType::XNegative); lit != adj_it->second.end())
+                hx_xneg_adj = lit->second->get_hx();
+            if (const auto lit = adj_it->second.find(LocationType::YNegative); lit != adj_it->second.end())
+                hy_yneg_adj = lit->second->get_hy();
+        }
+        const double w_xneg_prev = (hx_xneg_adj == hx) ? 0.5 : (hx / (hx + hx_xneg_adj));
+        const double w_xneg_curr = (hx_xneg_adj == hx) ? 0.5 : (hx_xneg_adj / (hx + hx_xneg_adj));
+        const double w_yneg_prev = (hy_yneg_adj == hy) ? 0.5 : (hy / (hy + hy_yneg_adj));
+        const double w_yneg_curr = (hy_yneg_adj == hy) ? 0.5 : (hy_yneg_adj / (hy + hy_yneg_adj));
 
         // u on XEdge: Fx = Jy*Bz - Jz*By at XFace
         OPENMP_PARALLEL_FOR()
@@ -586,9 +708,20 @@ void MHDModule2D::applyLorentzForce()
         {
             for (int j = 0; j < ny; j++)
             {
-                double jy_on_u = 0.25 * (get_jy(i - 1, j) + get_jy(i, j) + get_jy(i - 1, j + 1) + get_jy(i, j + 1));
-                double jz_on_u = 0.5 * (get_jz(i - 1, j) + get_jz(i, j));
-                double Fx_u    = jy_on_u * m_Bz - jz_on_u * m_By;
+                double jy_on_u;
+                double jz_on_u;
+                if (i == 0 && hx_xneg_adj != hx)
+                {
+                    jy_on_u = w_xneg_prev * (0.5 * (get_jy(-1, j) + get_jy(-1, j + 1))) +
+                              w_xneg_curr * (0.5 * (get_jy(0, j) + get_jy(0, j + 1)));
+                    jz_on_u = w_xneg_prev * get_jz(-1, j) + w_xneg_curr * get_jz(0, j);
+                }
+                else
+                {
+                    jy_on_u = 0.25 * (get_jy(i - 1, j) + get_jy(i, j) + get_jy(i - 1, j + 1) + get_jy(i, j + 1));
+                    jz_on_u = 0.5 * (get_jz(i - 1, j) + get_jz(i, j));
+                }
+                double Fx_u = jy_on_u * m_Bz - jz_on_u * m_By;
                 u(i, j) += m_lorentzCoef * Fx_u;
             }
         }
@@ -599,9 +732,20 @@ void MHDModule2D::applyLorentzForce()
         {
             for (int j = 0; j < ny; j++)
             {
-                double jx_on_v = 0.25 * (get_jx(i, j - 1) + get_jx(i + 1, j - 1) + get_jx(i, j) + get_jx(i + 1, j));
-                double jz_on_v = 0.5 * (get_jz(i, j - 1) + get_jz(i, j));
-                double Fy_v    = jz_on_v * m_Bx - jx_on_v * m_Bz;
+                double jx_on_v;
+                double jz_on_v;
+                if (j == 0 && hy_yneg_adj != hy)
+                {
+                    jx_on_v = w_yneg_prev * (0.5 * (get_jx(i, -1) + get_jx(i + 1, -1))) +
+                              w_yneg_curr * (0.5 * (get_jx(i, 0) + get_jx(i + 1, 0)));
+                    jz_on_v = w_yneg_prev * get_jz(i, -1) + w_yneg_curr * get_jz(i, 0);
+                }
+                else
+                {
+                    jx_on_v = 0.25 * (get_jx(i, j - 1) + get_jx(i + 1, j - 1) + get_jx(i, j) + get_jx(i + 1, j));
+                    jz_on_v = 0.5 * (get_jz(i, j - 1) + get_jz(i, j));
+                }
+                double Fy_v = jz_on_v * m_Bx - jx_on_v * m_Bz;
                 v(i, j) += m_lorentzCoef * Fy_v;
             }
         }
@@ -635,19 +779,41 @@ bool MHDModule2D::computeLorentzAcceleration(std::unordered_map<Domain2DUniform*
             field2&       fy = *fy_map.at(domain);
             const field2& jz = *m_jzFieldMap.at(domain);
 
-            const int nx = domain->get_nx();
-            const int ny = domain->get_ny();
+            const int    nx = domain->get_nx();
+            const int    ny = domain->get_ny();
+            const double hx = domain->get_hx();
+            const double hy = domain->get_hy();
+
+            double hx_xneg_adj = hx;
+            double hy_yneg_adj = hy;
+            if (const auto adj_it = m_adjacency.find(domain); adj_it != m_adjacency.end())
+            {
+                if (const auto lit = adj_it->second.find(LocationType::XNegative); lit != adj_it->second.end())
+                    hx_xneg_adj = lit->second->get_hx();
+                if (const auto lit = adj_it->second.find(LocationType::YNegative); lit != adj_it->second.end())
+                    hy_yneg_adj = lit->second->get_hy();
+            }
 
             if (coef_u != 0.0)
             {
                 const double* jz_xneg_buffer = m_jzVar->buffer_map.at(domain).at(LocationType::XNegative);
+                const double  w_xneg_prev    = (hx_xneg_adj == hx) ? 0.5 : (hx / (hx + hx_xneg_adj));
+                const double  w_xneg_curr    = (hx_xneg_adj == hx) ? 0.5 : (hx_xneg_adj / (hx + hx_xneg_adj));
                 OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
                 for (int i = 0; i < nx; i++)
                 {
                     if (i == 0)
                     {
-                        for (int j = 0; j < ny; j++)
-                            fx(0, j) = coef_u * (jz_xneg_buffer[j] + jz(0, j));
+                        if (hx_xneg_adj != hx)
+                        {
+                            for (int j = 0; j < ny; j++)
+                                fx(0, j) = (2.0 * coef_u) * (w_xneg_prev * jz_xneg_buffer[j] + w_xneg_curr * jz(0, j));
+                        }
+                        else
+                        {
+                            for (int j = 0; j < ny; j++)
+                                fx(0, j) = coef_u * (jz_xneg_buffer[j] + jz(0, j));
+                        }
                     }
                     else
                     {
@@ -664,10 +830,15 @@ bool MHDModule2D::computeLorentzAcceleration(std::unordered_map<Domain2DUniform*
             if (coef_v != 0.0)
             {
                 const double* jz_yneg_buffer = m_jzVar->buffer_map.at(domain).at(LocationType::YNegative);
+                const double  w_yneg_prev    = (hy_yneg_adj == hy) ? 0.5 : (hy / (hy + hy_yneg_adj));
+                const double  w_yneg_curr    = (hy_yneg_adj == hy) ? 0.5 : (hy_yneg_adj / (hy + hy_yneg_adj));
                 OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
                 for (int i = 0; i < nx; i++)
                 {
-                    fy(i, 0) = coef_v * (jz_yneg_buffer[i] + jz(i, 0));
+                    if (hy_yneg_adj != hy)
+                        fy(i, 0) = (2.0 * coef_v) * (w_yneg_prev * jz_yneg_buffer[i] + w_yneg_curr * jz(i, 0));
+                    else
+                        fy(i, 0) = coef_v * (jz_yneg_buffer[i] + jz(i, 0));
                     for (int j = 1; j < ny; j++)
                         fy(i, j) = coef_v * (jz(i, j - 1) + jz(i, j));
                 }
@@ -753,15 +924,42 @@ bool MHDModule2D::computeLorentzAcceleration(std::unordered_map<Domain2DUniform*
             return jz(ii, jj);
         };
 
+        const double hx          = domain->get_hx();
+        const double hy          = domain->get_hy();
+        double       hx_xneg_adj = hx;
+        double       hy_yneg_adj = hy;
+        if (const auto adj_it = m_adjacency.find(domain); adj_it != m_adjacency.end())
+        {
+            if (const auto lit = adj_it->second.find(LocationType::XNegative); lit != adj_it->second.end())
+                hx_xneg_adj = lit->second->get_hx();
+            if (const auto lit = adj_it->second.find(LocationType::YNegative); lit != adj_it->second.end())
+                hy_yneg_adj = lit->second->get_hy();
+        }
+        const double w_xneg_prev = (hx_xneg_adj == hx) ? 0.5 : (hx / (hx + hx_xneg_adj));
+        const double w_xneg_curr = (hx_xneg_adj == hx) ? 0.5 : (hx_xneg_adj / (hx + hx_xneg_adj));
+        const double w_yneg_prev = (hy_yneg_adj == hy) ? 0.5 : (hy / (hy + hy_yneg_adj));
+        const double w_yneg_curr = (hy_yneg_adj == hy) ? 0.5 : (hy_yneg_adj / (hy + hy_yneg_adj));
+
         OPENMP_PARALLEL_FOR()
         for (int i = 0; i < nx; i++)
         {
             for (int j = 0; j < ny; j++)
             {
-                double jy_on_u = 0.25 * (get_jy(i - 1, j) + get_jy(i, j) + get_jy(i - 1, j + 1) + get_jy(i, j + 1));
-                double jz_on_u = 0.5 * (get_jz(i - 1, j) + get_jz(i, j));
-                double Fx_u    = jy_on_u * m_Bz - jz_on_u * m_By;
-                fx(i, j)       = accel_coef * Fx_u;
+                double jy_on_u;
+                double jz_on_u;
+                if (i == 0 && hx_xneg_adj != hx)
+                {
+                    jy_on_u = w_xneg_prev * (0.5 * (get_jy(-1, j) + get_jy(-1, j + 1))) +
+                              w_xneg_curr * (0.5 * (get_jy(0, j) + get_jy(0, j + 1)));
+                    jz_on_u = w_xneg_prev * get_jz(-1, j) + w_xneg_curr * get_jz(0, j);
+                }
+                else
+                {
+                    jy_on_u = 0.25 * (get_jy(i - 1, j) + get_jy(i, j) + get_jy(i - 1, j + 1) + get_jy(i, j + 1));
+                    jz_on_u = 0.5 * (get_jz(i - 1, j) + get_jz(i, j));
+                }
+                double Fx_u = jy_on_u * m_Bz - jz_on_u * m_By;
+                fx(i, j)    = accel_coef * Fx_u;
             }
         }
 
@@ -770,10 +968,21 @@ bool MHDModule2D::computeLorentzAcceleration(std::unordered_map<Domain2DUniform*
         {
             for (int j = 0; j < ny; j++)
             {
-                double jx_on_v = 0.25 * (get_jx(i, j - 1) + get_jx(i + 1, j - 1) + get_jx(i, j) + get_jx(i + 1, j));
-                double jz_on_v = 0.5 * (get_jz(i, j - 1) + get_jz(i, j));
-                double Fy_v    = jz_on_v * m_Bx - jx_on_v * m_Bz;
-                fy(i, j)       = accel_coef * Fy_v;
+                double jx_on_v;
+                double jz_on_v;
+                if (j == 0 && hy_yneg_adj != hy)
+                {
+                    jx_on_v = w_yneg_prev * (0.5 * (get_jx(i, -1) + get_jx(i + 1, -1))) +
+                              w_yneg_curr * (0.5 * (get_jx(i, 0) + get_jx(i + 1, 0)));
+                    jz_on_v = w_yneg_prev * get_jz(i, -1) + w_yneg_curr * get_jz(i, 0);
+                }
+                else
+                {
+                    jx_on_v = 0.25 * (get_jx(i, j - 1) + get_jx(i + 1, j - 1) + get_jx(i, j) + get_jx(i + 1, j));
+                    jz_on_v = 0.5 * (get_jz(i, j - 1) + get_jz(i, j));
+                }
+                double Fy_v = jz_on_v * m_Bx - jx_on_v * m_Bz;
+                fy(i, j)    = accel_coef * Fy_v;
             }
         }
     }
@@ -976,6 +1185,31 @@ void MHDModule2D::buffer_update_j()
                 return v_yneg_buffer[i_aux];
             return v(i_aux, 0);
         };
+        auto   adj_it       = m_adjacency.find(domain);
+        double hx_xneg_adj  = hx;
+        double hx_xpos_adj  = hx;
+        double hy_yneg_adj  = hy;
+        double hy_ypos_adj  = hy;
+        if (adj_it != m_adjacency.end())
+        {
+            if (phi_type_map[LocationType::XNegative] == PDEBoundaryType::Adjacented)
+                if (const auto lit = adj_it->second.find(LocationType::XNegative); lit != adj_it->second.end())
+                    hx_xneg_adj = lit->second->get_hx();
+            if (phi_type_map[LocationType::XPositive] == PDEBoundaryType::Adjacented)
+                if (const auto lit = adj_it->second.find(LocationType::XPositive); lit != adj_it->second.end())
+                    hx_xpos_adj = lit->second->get_hx();
+            if (phi_type_map[LocationType::YNegative] == PDEBoundaryType::Adjacented)
+                if (const auto lit = adj_it->second.find(LocationType::YNegative); lit != adj_it->second.end())
+                    hy_yneg_adj = lit->second->get_hy();
+            if (phi_type_map[LocationType::YPositive] == PDEBoundaryType::Adjacented)
+                if (const auto lit = adj_it->second.find(LocationType::YPositive); lit != adj_it->second.end())
+                    hy_ypos_adj = lit->second->get_hy();
+        }
+        const double hx_xneg_seam = (hx_xneg_adj == hx) ? hx : (0.5 * (hx + hx_xneg_adj));
+        const double hx_xpos_seam = (hx_xpos_adj == hx) ? hx : (0.5 * (hx + hx_xpos_adj));
+        const double hy_yneg_seam = (hy_yneg_adj == hy) ? hy : (0.5 * (hy + hy_yneg_adj));
+        const double hy_ypos_seam = (hy_ypos_adj == hy) ? hy : (0.5 * (hy + hy_ypos_adj));
+
         auto calc_v_on_u = [&](int i_face, int j_face) -> double {
             // Only three jx boundary points are actually read later by applyLorentzForce():
             //   jx_yneg_buffer[0]      -> calc_jx_face(0,  -1)
@@ -992,6 +1226,18 @@ void MHDModule2D::buffer_update_j()
                 return 0.5 * (v_xneg_buffer[0] + v_aux_yneg(0));
             if (i_face == nx && j_face == -1)
                 return 0.5 * (v_xpos_buffer[0] + v_aux_yneg(nx - 1));
+            if (i_face == 0 && hx_xneg_adj != hx)
+            {
+                const double v_c_im1 = 0.5 * (get_v(-1, j_face) + get_v(-1, j_face + 1));
+                const double v_c_i   = 0.5 * (get_v(0, j_face) + get_v(0, j_face + 1));
+                return (hx * v_c_im1 + hx_xneg_adj * v_c_i) / (hx + hx_xneg_adj);
+            }
+            if (i_face == nx && hx_xpos_adj != hx)
+            {
+                const double v_c_im1 = 0.5 * (get_v(nx - 1, j_face) + get_v(nx - 1, j_face + 1));
+                const double v_c_i   = 0.5 * (get_v(nx, j_face) + get_v(nx, j_face + 1));
+                return (hx_xpos_adj * v_c_im1 + hx * v_c_i) / (hx + hx_xpos_adj);
+            }
             return 0.25 * (get_v(i_face - 1, j_face) + get_v(i_face, j_face) + get_v(i_face - 1, j_face + 1) +
                            get_v(i_face, j_face + 1));
         };
@@ -1005,6 +1251,18 @@ void MHDModule2D::buffer_update_j()
                 return 0.5 * (u_aux_xneg(0) + u_yneg_buffer[0]);
             if (i_face == -1 && j_face == ny)
                 return 0.5 * (u_aux_xneg(ny - 1) + u_ypos_buffer[0]);
+            if (j_face == 0 && hy_yneg_adj != hy)
+            {
+                const double u_c_jm1 = 0.5 * (get_u(i_face, -1) + get_u(i_face + 1, -1));
+                const double u_c_j   = 0.5 * (get_u(i_face, 0) + get_u(i_face + 1, 0));
+                return (hy * u_c_jm1 + hy_yneg_adj * u_c_j) / (hy + hy_yneg_adj);
+            }
+            if (j_face == ny && hy_ypos_adj != hy)
+            {
+                const double u_c_jm1 = 0.5 * (get_u(i_face, ny - 1) + get_u(i_face + 1, ny - 1));
+                const double u_c_j   = 0.5 * (get_u(i_face, ny) + get_u(i_face + 1, ny));
+                return (hy_ypos_adj * u_c_jm1 + hy * u_c_j) / (hy + hy_ypos_adj);
+            }
             return 0.25 * (get_u(i_face, j_face - 1) + get_u(i_face + 1, j_face - 1) + get_u(i_face, j_face) +
                            get_u(i_face + 1, j_face));
         };
@@ -1052,7 +1310,12 @@ void MHDModule2D::buffer_update_j()
             }
             else
             {
-                dphi_dx = (get_phi_aux(i_face, j_face) - get_phi_aux(i_face - 1, j_face)) / hx;
+                const double dx_face = (i_face == 0 && phi_type_map[LocationType::XNegative] == PDEBoundaryType::Adjacented) ?
+                                           hx_xneg_seam :
+                                           ((i_face == nx && phi_type_map[LocationType::XPositive] == PDEBoundaryType::Adjacented) ?
+                                                hx_xpos_seam :
+                                                hx);
+                dphi_dx = (get_phi_aux(i_face, j_face) - get_phi_aux(i_face - 1, j_face)) / dx_face;
             }
             return -dphi_dx + v_on_u * m_Bz;
         };
@@ -1094,12 +1357,15 @@ void MHDModule2D::buffer_update_j()
             }
             else
             {
-                dphi_dy = (get_phi_aux(i_face, j_face) - get_phi_aux(i_face, j_face - 1)) / hy;
+                const double dy_face = (j_face == 0 && phi_type_map[LocationType::YNegative] == PDEBoundaryType::Adjacented) ?
+                                           hy_yneg_seam :
+                                           ((j_face == ny && phi_type_map[LocationType::YPositive] == PDEBoundaryType::Adjacented) ?
+                                                hy_ypos_seam :
+                                                hy);
+                dphi_dy = (get_phi_aux(i_face, j_face) - get_phi_aux(i_face, j_face - 1)) / dy_face;
             }
             return -dphi_dy - u_on_v * m_Bz;
         };
-
-        auto adj_it = m_adjacency.find(domain);
 
         auto update_jx_xpos_buffer = [&]() {
             if (!m_jxVar->buffer_map.count(domain) || !m_jxVar->buffer_map[domain].count(LocationType::XPositive))

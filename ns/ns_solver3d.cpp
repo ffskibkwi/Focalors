@@ -270,6 +270,34 @@ void ConcatNSSolver3D::euler_conv_diff_outer()
         double hy = domain->hy;
         double hz = domain->hz;
 
+        double hx_xneg_adj = hx;
+        double hx_xpos_adj = hx;
+        double hy_yneg_adj = hy;
+        double hy_ypos_adj = hy;
+        double hz_zneg_adj = hz;
+        double hz_zpos_adj = hz;
+        if (const auto adj_it = adjacency.find(domain); adj_it != adjacency.end())
+        {
+            if (const auto lit = adj_it->second.find(LocationType::XNegative); lit != adj_it->second.end())
+                hx_xneg_adj = lit->second->hx;
+            if (const auto lit = adj_it->second.find(LocationType::XPositive); lit != adj_it->second.end())
+                hx_xpos_adj = lit->second->hx;
+            if (const auto lit = adj_it->second.find(LocationType::YNegative); lit != adj_it->second.end())
+                hy_yneg_adj = lit->second->hy;
+            if (const auto lit = adj_it->second.find(LocationType::YPositive); lit != adj_it->second.end())
+                hy_ypos_adj = lit->second->hy;
+            if (const auto lit = adj_it->second.find(LocationType::ZNegative); lit != adj_it->second.end())
+                hz_zneg_adj = lit->second->hz;
+            if (const auto lit = adj_it->second.find(LocationType::ZPositive); lit != adj_it->second.end())
+                hz_zpos_adj = lit->second->hz;
+        }
+        const double hx_xneg_seam = (hx_xneg_adj == hx) ? hx : (0.5 * (hx + hx_xneg_adj));
+        const double hx_xpos_seam = (hx_xpos_adj == hx) ? hx : (0.5 * (hx + hx_xpos_adj));
+        const double hy_yneg_seam = (hy_yneg_adj == hy) ? hy : (0.5 * (hy + hy_yneg_adj));
+        const double hy_ypos_seam = (hy_ypos_adj == hy) ? hy : (0.5 * (hy + hy_ypos_adj));
+        const double hz_zneg_seam = (hz_zneg_adj == hz) ? hz : (0.5 * (hz + hz_zneg_adj));
+        const double hz_zpos_seam = (hz_zpos_adj == hz) ? hz : (0.5 * (hz + hz_zpos_adj));
+
         auto bound_cal_u = [&](int i, int j, int k) {
             double u_ijk = u(i, j, k);
             double u_im1 = i == 0 ? u_xneg_buffer(j, k) : u(i - 1, j, k);
@@ -289,14 +317,75 @@ void ConcatNSSolver3D::euler_conv_diff_outer()
             double w_kp1     = k == nz - 1 ? w_zpos_buffer(i, j) : w(i, j, k + 1);
             double w_im1     = i == 0 ? w_xneg_buffer(j, k) : w(i - 1, j, k);
 
-            double conv_x = 0.25 / hx * (u_ip1 * (u_ip1 + 2.0 * u_ijk) - u_im1 * (u_im1 + 2.0 * u_ijk));
-            double conv_y =
-                0.25 / hy * ((u_ijk + u_jp1) * (v_im1_jp1 + v_jp1) - (u_jm1 + u_ijk) * (v_im1 + v(i, j, k)));
-            double conv_z =
-                0.25 / hz * ((u_ijk + u_kp1) * (w_im1_kp1 + w_kp1) - (u_km1 + u_ijk) * (w_im1 + w(i, j, k)));
-            double diffuse_x = nu / hx / hx * (u_ip1 - 2.0 * u_ijk + u_im1);
-            double diffuse_y = nu / hy / hy * (u_jp1 - 2.0 * u_ijk + u_jm1);
-            double diffuse_z = nu / hz / hz * (u_kp1 - 2.0 * u_ijk + u_km1);
+            const double hx_cv  = (i == 0 && hx_xneg_adj != hx) ? hx_xneg_seam : hx;
+            double       conv_x = 0.25 / hx_cv * (u_ip1 * (u_ip1 + 2.0 * u_ijk) - u_im1 * (u_im1 + 2.0 * u_ijk));
+            double       conv_y;
+            if ((i == 0 && hx_xneg_adj != hx) || (j == 0 && hy_yneg_adj != hy) || (j == ny - 1 && hy_ypos_adj != hy))
+            {
+                const double u_top = (j == ny - 1 && hy_ypos_adj != hy) ?
+                                         ((hy_ypos_adj * u_ijk + hy * u_jp1) / (hy + hy_ypos_adj)) :
+                                         (0.5 * (u_ijk + u_jp1));
+                const double u_bot = (j == 0 && hy_yneg_adj != hy) ?
+                                         ((hy * u_jm1 + hy_yneg_adj * u_ijk) / (hy + hy_yneg_adj)) :
+                                         (0.5 * (u_jm1 + u_ijk));
+                const double v_top = (i == 0 && hx_xneg_adj != hx) ?
+                                         ((hx_xneg_adj * v_im1_jp1 + hx * v_jp1) / (hx + hx_xneg_adj)) :
+                                         (0.5 * (v_im1_jp1 + v_jp1));
+                const double v_bot = (i == 0 && hx_xneg_adj != hx) ?
+                                         ((hx_xneg_adj * v_im1 + hx * v(i, j, k)) / (hx + hx_xneg_adj)) :
+                                         (0.5 * (v_im1 + v(i, j, k)));
+                conv_y             = (u_top * v_top - u_bot * v_bot) / hy;
+            }
+            else
+            {
+                conv_y = 0.25 / hy * ((u_ijk + u_jp1) * (v_im1_jp1 + v_jp1) - (u_jm1 + u_ijk) * (v_im1 + v(i, j, k)));
+            }
+            double conv_z;
+            if ((i == 0 && hx_xneg_adj != hx) || (k == 0 && hz_zneg_adj != hz) || (k == nz - 1 && hz_zpos_adj != hz))
+            {
+                const double u_front = (k == nz - 1 && hz_zpos_adj != hz) ?
+                                           ((hz_zpos_adj * u_ijk + hz * u_kp1) / (hz + hz_zpos_adj)) :
+                                           (0.5 * (u_ijk + u_kp1));
+                const double u_back  = (k == 0 && hz_zneg_adj != hz) ?
+                                           ((hz * u_km1 + hz_zneg_adj * u_ijk) / (hz + hz_zneg_adj)) :
+                                           (0.5 * (u_km1 + u_ijk));
+                const double w_front = (i == 0 && hx_xneg_adj != hx) ?
+                                           ((hx_xneg_adj * w_im1_kp1 + hx * w_kp1) / (hx + hx_xneg_adj)) :
+                                           (0.5 * (w_im1_kp1 + w_kp1));
+                const double w_back  = (i == 0 && hx_xneg_adj != hx) ?
+                                           ((hx_xneg_adj * w_im1 + hx * w(i, j, k)) / (hx + hx_xneg_adj)) :
+                                           (0.5 * (w_im1 + w(i, j, k)));
+                conv_z               = (u_front * w_front - u_back * w_back) / hz;
+            }
+            else
+            {
+                conv_z = 0.25 / hz * ((u_ijk + u_kp1) * (w_im1_kp1 + w_kp1) - (u_km1 + u_ijk) * (w_im1 + w(i, j, k)));
+            }
+            double diffuse_x = (i == 0 && hx_xneg_adj != hx) ?
+                                   (nu * ((u_ip1 - u_ijk) / hx - (u_ijk - u_im1) / hx_xneg_adj) / hx_xneg_seam) :
+                                   (nu / hx / hx * (u_ip1 - 2.0 * u_ijk + u_im1));
+            double diffuse_y;
+            if ((j == 0 && hy_yneg_adj != hy) || (j == ny - 1 && hy_ypos_adj != hy))
+            {
+                const double dy_top = (j == ny - 1) ? hy_ypos_seam : hy;
+                const double dy_bot = (j == 0) ? hy_yneg_seam : hy;
+                diffuse_y           = nu * ((u_jp1 - u_ijk) / dy_top - (u_ijk - u_jm1) / dy_bot) / hy;
+            }
+            else
+            {
+                diffuse_y = nu / hy / hy * (u_jp1 - 2.0 * u_ijk + u_jm1);
+            }
+            double diffuse_z;
+            if ((k == 0 && hz_zneg_adj != hz) || (k == nz - 1 && hz_zpos_adj != hz))
+            {
+                const double dz_front = (k == nz - 1) ? hz_zpos_seam : hz;
+                const double dz_back  = (k == 0) ? hz_zneg_seam : hz;
+                diffuse_z             = nu * ((u_kp1 - u_ijk) / dz_front - (u_ijk - u_km1) / dz_back) / hz;
+            }
+            else
+            {
+                diffuse_z = nu / hz / hz * (u_kp1 - 2.0 * u_ijk + u_km1);
+            }
 
             u_temp(i, j, k) = u_ijk - dt * (conv_x + conv_y + conv_z - diffuse_x - diffuse_y - diffuse_z);
         };
@@ -320,14 +409,75 @@ void ConcatNSSolver3D::euler_conv_diff_outer()
             double w_kp1     = k == nz - 1 ? w_zpos_buffer(i, j) : w(i, j, k + 1);
             double w_jm1     = j == 0 ? w_yneg_buffer(i, k) : w(i, j - 1, k);
 
-            double conv_x =
-                0.25 / hx * ((v_ijk + v_ip1) * (u_ip1_jm1 + u_ip1) - (v_im1 + v_ijk) * (u_jm1 + u(i, j, k)));
-            double conv_y = 0.25 / hy * (v_jp1 * (v_jp1 + 2.0 * v_ijk) - v_jm1 * (v_jm1 + 2.0 * v_ijk));
-            double conv_z =
-                0.25 / hz * ((v_ijk + v_kp1) * (w_jm1_kp1 + w_kp1) - (v_km1 + v_ijk) * (w_jm1 + w(i, j, k)));
-            double diffuse_x = nu / hx / hx * (v_ip1 - 2.0 * v_ijk + v_im1);
-            double diffuse_y = nu / hy / hy * (v_jp1 - 2.0 * v_ijk + v_jm1);
-            double diffuse_z = nu / hz / hz * (v_kp1 - 2.0 * v_ijk + v_km1);
+            const double hy_cv = (j == 0 && hy_yneg_adj != hy) ? hy_yneg_seam : hy;
+            double       conv_x;
+            if ((j == 0 && hy_yneg_adj != hy) || (i == 0 && hx_xneg_adj != hx) || (i == nx - 1 && hx_xpos_adj != hx))
+            {
+                const double v_right = (i == nx - 1 && hx_xpos_adj != hx) ?
+                                           ((hx_xpos_adj * v_ijk + hx * v_ip1) / (hx + hx_xpos_adj)) :
+                                           (0.5 * (v_ijk + v_ip1));
+                const double v_left  = (i == 0 && hx_xneg_adj != hx) ?
+                                           ((hx * v_im1 + hx_xneg_adj * v_ijk) / (hx + hx_xneg_adj)) :
+                                           (0.5 * (v_im1 + v_ijk));
+                const double u_right = (j == 0 && hy_yneg_adj != hy) ?
+                                           ((hy_yneg_adj * u_ip1_jm1 + hy * u_ip1) / (hy + hy_yneg_adj)) :
+                                           (0.5 * (u_ip1_jm1 + u_ip1));
+                const double u_left  = (j == 0 && hy_yneg_adj != hy) ?
+                                           ((hy_yneg_adj * u_jm1 + hy * u(i, j, k)) / (hy + hy_yneg_adj)) :
+                                           (0.5 * (u_jm1 + u(i, j, k)));
+                conv_x               = (v_right * u_right - v_left * u_left) / hx;
+            }
+            else
+            {
+                conv_x = 0.25 / hx * ((v_ijk + v_ip1) * (u_ip1_jm1 + u_ip1) - (v_im1 + v_ijk) * (u_jm1 + u(i, j, k)));
+            }
+            double conv_y = 0.25 / hy_cv * (v_jp1 * (v_jp1 + 2.0 * v_ijk) - v_jm1 * (v_jm1 + 2.0 * v_ijk));
+            double conv_z;
+            if ((j == 0 && hy_yneg_adj != hy) || (k == 0 && hz_zneg_adj != hz) || (k == nz - 1 && hz_zpos_adj != hz))
+            {
+                const double v_front = (k == nz - 1 && hz_zpos_adj != hz) ?
+                                           ((hz_zpos_adj * v_ijk + hz * v_kp1) / (hz + hz_zpos_adj)) :
+                                           (0.5 * (v_ijk + v_kp1));
+                const double v_back  = (k == 0 && hz_zneg_adj != hz) ?
+                                           ((hz * v_km1 + hz_zneg_adj * v_ijk) / (hz + hz_zneg_adj)) :
+                                           (0.5 * (v_km1 + v_ijk));
+                const double w_front = (j == 0 && hy_yneg_adj != hy) ?
+                                           ((hy_yneg_adj * w_jm1_kp1 + hy * w_kp1) / (hy + hy_yneg_adj)) :
+                                           (0.5 * (w_jm1_kp1 + w_kp1));
+                const double w_back  = (j == 0 && hy_yneg_adj != hy) ?
+                                           ((hy_yneg_adj * w_jm1 + hy * w(i, j, k)) / (hy + hy_yneg_adj)) :
+                                           (0.5 * (w_jm1 + w(i, j, k)));
+                conv_z               = (v_front * w_front - v_back * w_back) / hz;
+            }
+            else
+            {
+                conv_z = 0.25 / hz * ((v_ijk + v_kp1) * (w_jm1_kp1 + w_kp1) - (v_km1 + v_ijk) * (w_jm1 + w(i, j, k)));
+            }
+            double diffuse_x;
+            if ((i == 0 && hx_xneg_adj != hx) || (i == nx - 1 && hx_xpos_adj != hx))
+            {
+                const double dx_right = (i == nx - 1) ? hx_xpos_seam : hx;
+                const double dx_left  = (i == 0) ? hx_xneg_seam : hx;
+                diffuse_x             = nu * ((v_ip1 - v_ijk) / dx_right - (v_ijk - v_im1) / dx_left) / hx;
+            }
+            else
+            {
+                diffuse_x = nu / hx / hx * (v_ip1 - 2.0 * v_ijk + v_im1);
+            }
+            double diffuse_y = (j == 0 && hy_yneg_adj != hy) ?
+                                   (nu * ((v_jp1 - v_ijk) / hy - (v_ijk - v_jm1) / hy_yneg_adj) / hy_yneg_seam) :
+                                   (nu / hy / hy * (v_jp1 - 2.0 * v_ijk + v_jm1));
+            double diffuse_z;
+            if ((k == 0 && hz_zneg_adj != hz) || (k == nz - 1 && hz_zpos_adj != hz))
+            {
+                const double dz_front = (k == nz - 1) ? hz_zpos_seam : hz;
+                const double dz_back  = (k == 0) ? hz_zneg_seam : hz;
+                diffuse_z             = nu * ((v_kp1 - v_ijk) / dz_front - (v_ijk - v_km1) / dz_back) / hz;
+            }
+            else
+            {
+                diffuse_z = nu / hz / hz * (v_kp1 - 2.0 * v_ijk + v_km1);
+            }
 
             v_temp(i, j, k) = v_ijk - dt * (conv_x + conv_y + conv_z - diffuse_x - diffuse_y - diffuse_z);
         };
@@ -351,15 +501,76 @@ void ConcatNSSolver3D::euler_conv_diff_outer()
             double v_jp1     = j == ny - 1 ? v_ypos_buffer(i, k) : v(i, j + 1, k);
             double v_km1     = k == 0 ? v_zneg_buffer(i, j) : v(i, j, k - 1);
 
-            double conv_x =
-                0.25 / hx * ((w_ijk + w_ip1) * (u_ip1_km1 + u_ip1) - (w_im1 + w_ijk) * (u_km1 + u(i, j, k)));
-            double conv_y =
-                0.25 / hy * ((w_ijk + w_jp1) * (v_jp1_km1 + v_jp1) - (w_jm1 + w_ijk) * (v_km1 + v(i, j, k)));
-            double conv_z = 0.25 / hz * (w_kp1 * (w_kp1 + 2.0 * w_ijk) - w_km1 * (w_km1 + 2.0 * w_ijk));
+            const double hz_cv = (k == 0 && hz_zneg_adj != hz) ? hz_zneg_seam : hz;
+            double       conv_x;
+            if ((k == 0 && hz_zneg_adj != hz) || (i == 0 && hx_xneg_adj != hx) || (i == nx - 1 && hx_xpos_adj != hx))
+            {
+                const double w_right = (i == nx - 1 && hx_xpos_adj != hx) ?
+                                           ((hx_xpos_adj * w_ijk + hx * w_ip1) / (hx + hx_xpos_adj)) :
+                                           (0.5 * (w_ijk + w_ip1));
+                const double w_left  = (i == 0 && hx_xneg_adj != hx) ?
+                                           ((hx * w_im1 + hx_xneg_adj * w_ijk) / (hx + hx_xneg_adj)) :
+                                           (0.5 * (w_im1 + w_ijk));
+                const double u_right = (k == 0 && hz_zneg_adj != hz) ?
+                                           ((hz_zneg_adj * u_ip1_km1 + hz * u_ip1) / (hz + hz_zneg_adj)) :
+                                           (0.5 * (u_ip1_km1 + u_ip1));
+                const double u_left  = (k == 0 && hz_zneg_adj != hz) ?
+                                           ((hz_zneg_adj * u_km1 + hz * u(i, j, k)) / (hz + hz_zneg_adj)) :
+                                           (0.5 * (u_km1 + u(i, j, k)));
+                conv_x               = (w_right * u_right - w_left * u_left) / hx;
+            }
+            else
+            {
+                conv_x = 0.25 / hx * ((w_ijk + w_ip1) * (u_ip1_km1 + u_ip1) - (w_im1 + w_ijk) * (u_km1 + u(i, j, k)));
+            }
+            double conv_y;
+            if ((k == 0 && hz_zneg_adj != hz) || (j == 0 && hy_yneg_adj != hy) || (j == ny - 1 && hy_ypos_adj != hy))
+            {
+                const double w_top = (j == ny - 1 && hy_ypos_adj != hy) ?
+                                         ((hy_ypos_adj * w_ijk + hy * w_jp1) / (hy + hy_ypos_adj)) :
+                                         (0.5 * (w_ijk + w_jp1));
+                const double w_bot = (j == 0 && hy_yneg_adj != hy) ?
+                                         ((hy * w_jm1 + hy_yneg_adj * w_ijk) / (hy + hy_yneg_adj)) :
+                                         (0.5 * (w_jm1 + w_ijk));
+                const double v_top = (k == 0 && hz_zneg_adj != hz) ?
+                                         ((hz_zneg_adj * v_jp1_km1 + hz * v_jp1) / (hz + hz_zneg_adj)) :
+                                         (0.5 * (v_jp1_km1 + v_jp1));
+                const double v_bot = (k == 0 && hz_zneg_adj != hz) ?
+                                         ((hz_zneg_adj * v_km1 + hz * v(i, j, k)) / (hz + hz_zneg_adj)) :
+                                         (0.5 * (v_km1 + v(i, j, k)));
+                conv_y             = (w_top * v_top - w_bot * v_bot) / hy;
+            }
+            else
+            {
+                conv_y = 0.25 / hy * ((w_ijk + w_jp1) * (v_jp1_km1 + v_jp1) - (w_jm1 + w_ijk) * (v_km1 + v(i, j, k)));
+            }
+            double conv_z = 0.25 / hz_cv * (w_kp1 * (w_kp1 + 2.0 * w_ijk) - w_km1 * (w_km1 + 2.0 * w_ijk));
 
-            double diffuse_x = nu / hx / hx * (w_ip1 - 2.0 * w_ijk + w_im1);
-            double diffuse_y = nu / hy / hy * (w_jp1 - 2.0 * w_ijk + w_jm1);
-            double diffuse_z = nu / hz / hz * (w_kp1 - 2.0 * w_ijk + w_km1);
+            double diffuse_x;
+            if ((i == 0 && hx_xneg_adj != hx) || (i == nx - 1 && hx_xpos_adj != hx))
+            {
+                const double dx_right = (i == nx - 1) ? hx_xpos_seam : hx;
+                const double dx_left  = (i == 0) ? hx_xneg_seam : hx;
+                diffuse_x             = nu * ((w_ip1 - w_ijk) / dx_right - (w_ijk - w_im1) / dx_left) / hx;
+            }
+            else
+            {
+                diffuse_x = nu / hx / hx * (w_ip1 - 2.0 * w_ijk + w_im1);
+            }
+            double diffuse_y;
+            if ((j == 0 && hy_yneg_adj != hy) || (j == ny - 1 && hy_ypos_adj != hy))
+            {
+                const double dy_top = (j == ny - 1) ? hy_ypos_seam : hy;
+                const double dy_bot = (j == 0) ? hy_yneg_seam : hy;
+                diffuse_y           = nu * ((w_jp1 - w_ijk) / dy_top - (w_ijk - w_jm1) / dy_bot) / hy;
+            }
+            else
+            {
+                diffuse_y = nu / hy / hy * (w_jp1 - 2.0 * w_ijk + w_jm1);
+            }
+            double diffuse_z = (k == 0 && hz_zneg_adj != hz) ?
+                                   (nu * ((w_kp1 - w_ijk) / hz - (w_ijk - w_km1) / hz_zneg_adj) / hz_zneg_seam) :
+                                   (nu / hz / hz * (w_kp1 - 2.0 * w_ijk + w_km1));
 
             w_temp(i, j, k) = w_ijk - dt * (conv_x + conv_y + conv_z - diffuse_x - diffuse_y - diffuse_z);
         };

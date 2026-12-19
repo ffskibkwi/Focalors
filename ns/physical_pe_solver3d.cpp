@@ -1,5 +1,22 @@
 #include "physical_pe_solver3d.h"
 
+#include <algorithm>
+#include <cmath>
+
+namespace
+{
+    inline double centered_derivative_3pt(double val_neg, double val_ctr, double val_pos, double h_neg, double h_pos)
+    {
+        if (std::abs(h_neg - h_pos) <= 1.0e-14 * std::max(h_neg, h_pos))
+            return (val_pos - val_neg) / (2.0 * h_neg);
+
+        const double h_neg_sq = h_neg * h_neg;
+        const double h_pos_sq = h_pos * h_pos;
+        return (h_neg_sq * val_pos + (h_pos_sq - h_neg_sq) * val_ctr - h_pos_sq * val_neg) /
+               (h_neg * h_pos * (h_neg + h_pos));
+    }
+} // namespace
+
 PhysicalPESolver3D::PhysicalPESolver3D(Variable3D*            in_u_var,
                                        Variable3D*            in_v_var,
                                        Variable3D*            in_w_var,
@@ -156,13 +173,61 @@ void PhysicalPESolver3D::calc_rhs()
         double hy = domain->hy;
         double hz = domain->hz;
 
+        double hx_xneg_seam = hx;
+        double hx_xpos_seam = hx;
+        double hy_yneg_seam = hy;
+        double hy_ypos_seam = hy;
+        double hz_zneg_seam = hz;
+        double hz_zpos_seam = hz;
+        const auto& adjacency = u_var->geometry->adjacency;
+        if (const auto adj_it = adjacency.find(domain); adj_it != adjacency.end())
+        {
+            if (const auto lit = adj_it->second.find(LocationType::XNegative); lit != adj_it->second.end())
+            {
+                const double adj_hx = lit->second->hx;
+                hx_xneg_seam        = (adj_hx == hx) ? hx : (0.5 * (hx + adj_hx));
+            }
+            if (const auto lit = adj_it->second.find(LocationType::XPositive); lit != adj_it->second.end())
+            {
+                const double adj_hx = lit->second->hx;
+                hx_xpos_seam        = (adj_hx == hx) ? hx : (0.5 * (hx + adj_hx));
+            }
+            if (const auto lit = adj_it->second.find(LocationType::YNegative); lit != adj_it->second.end())
+            {
+                const double adj_hy = lit->second->hy;
+                hy_yneg_seam        = (adj_hy == hy) ? hy : (0.5 * (hy + adj_hy));
+            }
+            if (const auto lit = adj_it->second.find(LocationType::YPositive); lit != adj_it->second.end())
+            {
+                const double adj_hy = lit->second->hy;
+                hy_ypos_seam        = (adj_hy == hy) ? hy : (0.5 * (hy + adj_hy));
+            }
+            if (const auto lit = adj_it->second.find(LocationType::ZNegative); lit != adj_it->second.end())
+            {
+                const double adj_hz = lit->second->hz;
+                hz_zneg_seam        = (adj_hz == hz) ? hz : (0.5 * (hz + adj_hz));
+            }
+            if (const auto lit = adj_it->second.find(LocationType::ZPositive); lit != adj_it->second.end())
+            {
+                const double adj_hz = lit->second->hz;
+                hz_zpos_seam        = (adj_hz == hz) ? hz : (0.5 * (hz + adj_hz));
+            }
+        }
+
         OPENMP_PARALLEL_FOR()
         for (int i = 0; i < nx; i++)
         {
+            const double h_neg_x = (i == 0) ? hx_xneg_seam : hx;
+            const double h_pos_x = (i == nx - 1) ? hx_xpos_seam : hx;
             for (int j = 0; j < ny; j++)
             {
+                const double h_neg_y = (j == 0) ? hy_yneg_seam : hy;
+                const double h_pos_y = (j == ny - 1) ? hy_ypos_seam : hy;
                 for (int k = 0; k < nz; k++)
                 {
+                    const double h_neg_z = (k == 0) ? hz_zneg_seam : hz;
+                    const double h_pos_z = (k == nz - 1) ? hz_zpos_seam : hz;
+
                     std::array<std::array<double, 3>, 3> L;
 
                     double u_ijk = u(i, j, k);
@@ -186,8 +251,30 @@ void PhysicalPESolver3D::calc_rhs()
                     // dudz $(u_{i, j, k+1} + u_{i+1, j, k+1}) - (u_{i, j, k-1} + u_{i+1, j, k-1})$
 
                     L[0][0] = (u_ip1 - u_ijk) / hx;
-                    L[0][1] = (u_jp1 + u_ip1_jp1 - u_jm1 - u_ip1_jm1) / 4.0 / hy;
-                    L[0][2] = (u_kp1 + u_ip1_kp1 - u_km1 - u_ip1_km1) / 4.0 / hz;
+                    if (h_neg_y == hy && h_pos_y == hy)
+                    {
+                        L[0][1] = (u_jp1 + u_ip1_jp1 - u_jm1 - u_ip1_jm1) / 4.0 / hy;
+                    }
+                    else
+                    {
+                        L[0][1] = centered_derivative_3pt(0.5 * (u_jm1 + u_ip1_jm1),
+                                                          0.5 * (u_ijk + u_ip1),
+                                                          0.5 * (u_jp1 + u_ip1_jp1),
+                                                          h_neg_y,
+                                                          h_pos_y);
+                    }
+                    if (h_neg_z == hz && h_pos_z == hz)
+                    {
+                        L[0][2] = (u_kp1 + u_ip1_kp1 - u_km1 - u_ip1_km1) / 4.0 / hz;
+                    }
+                    else
+                    {
+                        L[0][2] = centered_derivative_3pt(0.5 * (u_km1 + u_ip1_km1),
+                                                          0.5 * (u_ijk + u_ip1),
+                                                          0.5 * (u_kp1 + u_ip1_kp1),
+                                                          h_neg_z,
+                                                          h_pos_z);
+                    }
 
                     // debug
                     dudx(i, j, k) = L[0][0];
@@ -214,9 +301,31 @@ void PhysicalPESolver3D::calc_rhs()
                     // dvdx $(v_{i+1, j, k} + v_{i+1, j+1, k}) - (v_{i-1, j, k} + v_{i-1, j+1, k})$
                     // dvdz $(v_{i, j, k+1} + v_{i, j+1, k+1}) - (v_{i, j, k-1} + v_{i, j+1, k-1})$
 
-                    L[1][0] = (v_ip1 + v_ip1_jp1 - v_im1 - v_im1_jp1) / 4.0 / hx;
+                    if (h_neg_x == hx && h_pos_x == hx)
+                    {
+                        L[1][0] = (v_ip1 + v_ip1_jp1 - v_im1 - v_im1_jp1) / 4.0 / hx;
+                    }
+                    else
+                    {
+                        L[1][0] = centered_derivative_3pt(0.5 * (v_im1 + v_im1_jp1),
+                                                          0.5 * (v_ijk + v_jp1),
+                                                          0.5 * (v_ip1 + v_ip1_jp1),
+                                                          h_neg_x,
+                                                          h_pos_x);
+                    }
                     L[1][1] = (v_jp1 - v_ijk) / hy;
-                    L[1][2] = (v_kp1 + v_jp1_kp1 - v_km1 - v_jp1_km1) / 4.0 / hz;
+                    if (h_neg_z == hz && h_pos_z == hz)
+                    {
+                        L[1][2] = (v_kp1 + v_jp1_kp1 - v_km1 - v_jp1_km1) / 4.0 / hz;
+                    }
+                    else
+                    {
+                        L[1][2] = centered_derivative_3pt(0.5 * (v_km1 + v_jp1_km1),
+                                                          0.5 * (v_ijk + v_jp1),
+                                                          0.5 * (v_kp1 + v_jp1_kp1),
+                                                          h_neg_z,
+                                                          h_pos_z);
+                    }
 
                     // debug
                     dvdx(i, j, k) = L[1][0];
@@ -243,8 +352,30 @@ void PhysicalPESolver3D::calc_rhs()
                     // dzdx $(w_{i+1, j, k} + w_{i+1, j, k+1}) - (w_{i-1, j, k} + w_{i-1, j, k+1})$
                     // dzdy $(w_{i, j+1, k} + w_{i, j+1, k+1}) - (w_{i, j-1, k} + w_{i, j-1, k+1})$
 
-                    L[2][0] = (w_ip1 + w_ip1_kp1 - w_im1 - w_im1_kp1) / 4.0 / hx;
-                    L[2][1] = (w_jp1 + w_jp1_kp1 - w_jm1 - w_jm1_kp1) / 4.0 / hy;
+                    if (h_neg_x == hx && h_pos_x == hx)
+                    {
+                        L[2][0] = (w_ip1 + w_ip1_kp1 - w_im1 - w_im1_kp1) / 4.0 / hx;
+                    }
+                    else
+                    {
+                        L[2][0] = centered_derivative_3pt(0.5 * (w_im1 + w_im1_kp1),
+                                                          0.5 * (w_ijk + w_kp1),
+                                                          0.5 * (w_ip1 + w_ip1_kp1),
+                                                          h_neg_x,
+                                                          h_pos_x);
+                    }
+                    if (h_neg_y == hy && h_pos_y == hy)
+                    {
+                        L[2][1] = (w_jp1 + w_jp1_kp1 - w_jm1 - w_jm1_kp1) / 4.0 / hy;
+                    }
+                    else
+                    {
+                        L[2][1] = centered_derivative_3pt(0.5 * (w_jm1 + w_jm1_kp1),
+                                                          0.5 * (w_ijk + w_kp1),
+                                                          0.5 * (w_jp1 + w_jp1_kp1),
+                                                          h_neg_y,
+                                                          h_pos_y);
+                    }
                     L[2][2] = (w_kp1 - w_ijk) / hz;
 
                     // debug

@@ -345,14 +345,32 @@ void ConcatNSSolver2D::raw_vorticity_update(const Variable2D& u_var, const Varia
         double*      v_xneg_buffer = v_var.buffer_map.at(domain).at(LocationType::XNegative);
         double*      u_yneg_buffer = u_var.buffer_map.at(domain).at(LocationType::YNegative);
 
+        double hx_xneg_seam = hx;
+        double hy_yneg_seam = hy;
+        if (const auto adj_it = u_var.geometry->adjacency.find(domain); adj_it != u_var.geometry->adjacency.end())
+        {
+            if (const auto lit = adj_it->second.find(LocationType::XNegative); lit != adj_it->second.end())
+            {
+                const double adj_hx = lit->second->get_hx();
+                hx_xneg_seam        = (adj_hx == hx) ? hx : (0.5 * (hx + adj_hx));
+            }
+            if (const auto lit = adj_it->second.find(LocationType::YNegative); lit != adj_it->second.end())
+            {
+                const double adj_hy = lit->second->get_hy();
+                hy_yneg_seam        = (adj_hy == hy) ? hy : (0.5 * (hy + adj_hy));
+            }
+        }
+
         OPENMP_PARALLEL_FOR()
         for (int i = 0; i < nx; ++i)
         {
+            const double dx = (i == 0) ? hx_xneg_seam : hx;
             for (int j = 0; j < ny; ++j)
             {
+                const double dy     = (j == 0) ? hy_yneg_seam : hy;
                 const double v_left = i == 0 ? v_xneg_buffer[j] : v(i - 1, j);
                 const double u_down = j == 0 ? u_yneg_buffer[i] : u(i, j - 1);
-                omega(i, j)         = (v(i, j) - v_left) / hx - (u(i, j) - u_down) / hy;
+                omega(i, j)         = (v(i, j) - v_left) / dx - (u(i, j) - u_down) / dy;
             }
         }
     }
@@ -578,10 +596,30 @@ void ConcatNSSolver2D::euler_conv_diff_outer()
         const double u_xpos_yneg_corner = (u_corner_it != xpos_yneg_corner_map.end()) ? u_corner_it->second : 0.0;
         const auto   v_corner_it        = xneg_ypos_corner_map.find(domain);
         const double v_xneg_ypos_corner = (v_corner_it != xneg_ypos_corner_map.end()) ? v_corner_it->second : 0.0;
-        const bool   u_xneg_adjacented =
+        const bool u_xneg_adjacented =
             u_var->boundary_type_map[domain][LocationType::XNegative] == PDEBoundaryType::Adjacented;
         const bool v_yneg_adjacented =
             v_var->boundary_type_map[domain][LocationType::YNegative] == PDEBoundaryType::Adjacented;
+
+        double hx_xneg_adj = hx;
+        double hx_xpos_adj = hx;
+        double hy_yneg_adj = hy;
+        double hy_ypos_adj = hy;
+        if (const auto adj_it = adjacency.find(domain); adj_it != adjacency.end())
+        {
+            if (const auto lit = adj_it->second.find(LocationType::XNegative); lit != adj_it->second.end())
+                hx_xneg_adj = lit->second->hx;
+            if (const auto lit = adj_it->second.find(LocationType::XPositive); lit != adj_it->second.end())
+                hx_xpos_adj = lit->second->hx;
+            if (const auto lit = adj_it->second.find(LocationType::YNegative); lit != adj_it->second.end())
+                hy_yneg_adj = lit->second->hy;
+            if (const auto lit = adj_it->second.find(LocationType::YPositive); lit != adj_it->second.end())
+                hy_ypos_adj = lit->second->hy;
+        }
+        const double hx_xneg_seam = (hx_xneg_adj == hx) ? hx : (0.5 * (hx + hx_xneg_adj));
+        const double hx_xpos_seam = (hx_xpos_adj == hx) ? hx : (0.5 * (hx + hx_xpos_adj));
+        const double hy_yneg_seam = (hy_yneg_adj == hy) ? hy : (0.5 * (hy + hy_yneg_adj));
+        const double hy_ypos_seam = (hy_ypos_adj == hy) ? hy : (0.5 * (hy + hy_ypos_adj));
 
         int nx = domain->get_nx();
         int ny = domain->get_ny();
@@ -598,11 +636,50 @@ void ConcatNSSolver2D::euler_conv_diff_outer()
             double v_xneg_ypos = i == 0 ? (j == ny - 1 ? v_xneg_ypos_corner : v_xneg_buffer[j + 1]) :
                                           (j == ny - 1 ? v_ypos_buffer[i - 1] : v(i - 1, j + 1));
 
-            double u_conv_x = u_xpos * (u_xpos + 2.0 * u(i, j)) - u_xneg * (u_xneg + 2.0 * u(i, j));
-            double u_conv_y = (u(i, j) + u_ypos) * (v_xneg_ypos + v_ypos) - (u_yneg + u(i, j)) * (v_xneg + v(i, j));
-            double u_diff   = (u_xpos + u_xneg - 2.0 * u(i, j)) / hx / hx + (u_ypos + u_yneg - 2.0 * u(i, j)) / hy / hy;
+            const double hx_cv       = (i == 0 && hx_xneg_adj != hx) ? hx_xneg_seam : hx;
+            double       u_conv_x    = u_xpos * (u_xpos + 2.0 * u(i, j)) - u_xneg * (u_xneg + 2.0 * u(i, j));
+            const double conv_x_term = 0.25 / hx_cv * u_conv_x;
 
-            u_temp(i, j) = u(i, j) - dt * (0.25 / hx * u_conv_x + 0.25 / hy * u_conv_y - nu * u_diff);
+            double conv_y_term;
+            if ((i == 0 && hx_xneg_adj != hx) || (j == 0 && hy_yneg_adj != hy) || (j == ny - 1 && hy_ypos_adj != hy))
+            {
+                const double u_top = (j == ny - 1 && hy_ypos_adj != hy) ?
+                                         ((hy_ypos_adj * u(i, j) + hy * u_ypos) / (hy + hy_ypos_adj)) :
+                                         (0.5 * (u(i, j) + u_ypos));
+                const double u_bot = (j == 0 && hy_yneg_adj != hy) ?
+                                         ((hy * u_yneg + hy_yneg_adj * u(i, j)) / (hy + hy_yneg_adj)) :
+                                         (0.5 * (u_yneg + u(i, j)));
+                const double v_top = (i == 0 && hx_xneg_adj != hx) ?
+                                         ((hx_xneg_adj * v_xneg_ypos + hx * v_ypos) / (hx + hx_xneg_adj)) :
+                                         (0.5 * (v_xneg_ypos + v_ypos));
+                const double v_bot = (i == 0 && hx_xneg_adj != hx) ?
+                                         ((hx_xneg_adj * v_xneg + hx * v(i, j)) / (hx + hx_xneg_adj)) :
+                                         (0.5 * (v_xneg + v(i, j)));
+                conv_y_term        = (u_top * v_top - u_bot * v_bot) / hy;
+            }
+            else
+            {
+                double u_conv_y = (u(i, j) + u_ypos) * (v_xneg_ypos + v_ypos) - (u_yneg + u(i, j)) * (v_xneg + v(i, j));
+                conv_y_term     = 0.25 / hy * u_conv_y;
+            }
+
+            const double u_diff_x = (i == 0 && hx_xneg_adj != hx) ?
+                                        (((u_xpos - u(i, j)) / hx - (u(i, j) - u_xneg) / hx_xneg_adj) / hx_xneg_seam) :
+                                        ((u_xpos + u_xneg - 2.0 * u(i, j)) / hx / hx);
+            double u_diff_y;
+            if ((j == 0 && hy_yneg_adj != hy) || (j == ny - 1 && hy_ypos_adj != hy))
+            {
+                const double dy_top = (j == ny - 1) ? hy_ypos_seam : hy;
+                const double dy_bot = (j == 0) ? hy_yneg_seam : hy;
+                u_diff_y            = ((u_ypos - u(i, j)) / dy_top - (u(i, j) - u_yneg) / dy_bot) / hy;
+            }
+            else
+            {
+                u_diff_y = (u_ypos + u_yneg - 2.0 * u(i, j)) / hy / hy;
+            }
+            double u_diff = u_diff_x + u_diff_y;
+
+            u_temp(i, j) = u(i, j) - dt * (conv_x_term + conv_y_term - nu * u_diff);
         };
 
         auto bound_cal_v = [&](int i, int j) {
@@ -617,11 +694,50 @@ void ConcatNSSolver2D::euler_conv_diff_outer()
             double u_xpos_yneg = j == 0 ? (i == nx - 1 ? u_xpos_yneg_corner : u_yneg_buffer[i + 1]) :
                                           (i == nx - 1 ? u_xpos_buffer[j - 1] : u(i + 1, j - 1));
 
-            double v_conv_x = (v(i, j) + v_xpos) * (u_xpos_yneg + u_xpos) - (v_xneg + v(i, j)) * (u_yneg + u(i, j));
-            double v_conv_y = v_ypos * (v_ypos + 2.0 * v(i, j)) - v_yneg * (v_yneg + 2.0 * v(i, j));
-            double v_diff   = (v_xpos + v_xneg - 2.0 * v(i, j)) / hx / hx + (v_ypos + v_yneg - 2.0 * v(i, j)) / hy / hy;
+            const double hy_cv = (j == 0 && hy_yneg_adj != hy) ? hy_yneg_seam : hy;
+            double       conv_x_term;
+            if ((j == 0 && hy_yneg_adj != hy) || (i == 0 && hx_xneg_adj != hx) || (i == nx - 1 && hx_xpos_adj != hx))
+            {
+                const double v_right = (i == nx - 1 && hx_xpos_adj != hx) ?
+                                           ((hx_xpos_adj * v(i, j) + hx * v_xpos) / (hx + hx_xpos_adj)) :
+                                           (0.5 * (v(i, j) + v_xpos));
+                const double v_left  = (i == 0 && hx_xneg_adj != hx) ?
+                                           ((hx * v_xneg + hx_xneg_adj * v(i, j)) / (hx + hx_xneg_adj)) :
+                                           (0.5 * (v_xneg + v(i, j)));
+                const double u_right = (j == 0 && hy_yneg_adj != hy) ?
+                                           ((hy_yneg_adj * u_xpos_yneg + hy * u_xpos) / (hy + hy_yneg_adj)) :
+                                           (0.5 * (u_xpos_yneg + u_xpos));
+                const double u_left  = (j == 0 && hy_yneg_adj != hy) ?
+                                           ((hy_yneg_adj * u_yneg + hy * u(i, j)) / (hy + hy_yneg_adj)) :
+                                           (0.5 * (u_yneg + u(i, j)));
+                conv_x_term          = (v_right * u_right - v_left * u_left) / hx;
+            }
+            else
+            {
+                double v_conv_x = (v(i, j) + v_xpos) * (u_xpos_yneg + u_xpos) - (v_xneg + v(i, j)) * (u_yneg + u(i, j));
+                conv_x_term     = 0.25 / hx * v_conv_x;
+            }
 
-            v_temp(i, j) = v(i, j) - dt * (0.25 / hx * v_conv_x + 0.25 / hy * v_conv_y - nu * v_diff);
+            double       v_conv_y    = v_ypos * (v_ypos + 2.0 * v(i, j)) - v_yneg * (v_yneg + 2.0 * v(i, j));
+            const double conv_y_term = 0.25 / hy_cv * v_conv_y;
+
+            double v_diff_x;
+            if ((i == 0 && hx_xneg_adj != hx) || (i == nx - 1 && hx_xpos_adj != hx))
+            {
+                const double dx_right = (i == nx - 1) ? hx_xpos_seam : hx;
+                const double dx_left  = (i == 0) ? hx_xneg_seam : hx;
+                v_diff_x              = ((v_xpos - v(i, j)) / dx_right - (v(i, j) - v_xneg) / dx_left) / hx;
+            }
+            else
+            {
+                v_diff_x = (v_xpos + v_xneg - 2.0 * v(i, j)) / hx / hx;
+            }
+            const double v_diff_y = (j == 0 && hy_yneg_adj != hy) ?
+                                        (((v_ypos - v(i, j)) / hy - (v(i, j) - v_yneg) / hy_yneg_adj) / hy_yneg_seam) :
+                                        ((v_ypos + v_yneg - 2.0 * v(i, j)) / hy / hy);
+            double v_diff         = v_diff_x + v_diff_y;
+
+            v_temp(i, j) = v(i, j) - dt * (conv_x_term + conv_y_term - nu * v_diff);
         };
 
         // XNegative
@@ -709,18 +825,27 @@ void ConcatNSSolver2D::multistep_conv_diff_newtonian(
             (use_p && u_xneg_adjacented) ? p_phys_mid_buffer_map.at(domain).at(LocationType::XNegative).data() : nullptr;
         const double* p_mid_yneg_buf =
             (use_p && v_yneg_adjacented) ? p_phys_mid_buffer_map.at(domain).at(LocationType::YNegative).data() : nullptr;
-        const double inv_hx_xneg_seam =
-            u_xneg_adjacented
-                ? (1.0 / ((adjacency[domain][LocationType::XNegative]->hx == hx)
-                              ? hx
-                              : (0.5 * (hx + adjacency[domain][LocationType::XNegative]->hx))))
-                : inv_hx;
-        const double inv_hy_yneg_seam =
-            v_yneg_adjacented
-                ? (1.0 / ((adjacency[domain][LocationType::YNegative]->hy == hy)
-                              ? hy
-                              : (0.5 * (hy + adjacency[domain][LocationType::YNegative]->hy))))
-                : inv_hy;
+        double hx_xneg_adj = hx;
+        double hx_xpos_adj = hx;
+        double hy_yneg_adj = hy;
+        double hy_ypos_adj = hy;
+        if (const auto adj_it = adjacency.find(domain); adj_it != adjacency.end())
+        {
+            if (const auto lit = adj_it->second.find(LocationType::XNegative); lit != adj_it->second.end())
+                hx_xneg_adj = lit->second->hx;
+            if (const auto lit = adj_it->second.find(LocationType::XPositive); lit != adj_it->second.end())
+                hx_xpos_adj = lit->second->hx;
+            if (const auto lit = adj_it->second.find(LocationType::YNegative); lit != adj_it->second.end())
+                hy_yneg_adj = lit->second->hy;
+            if (const auto lit = adj_it->second.find(LocationType::YPositive); lit != adj_it->second.end())
+                hy_ypos_adj = lit->second->hy;
+        }
+        const double hx_xneg_seam     = (hx_xneg_adj == hx) ? hx : (0.5 * (hx + hx_xneg_adj));
+        const double hx_xpos_seam     = (hx_xpos_adj == hx) ? hx : (0.5 * (hx + hx_xpos_adj));
+        const double hy_yneg_seam     = (hy_yneg_adj == hy) ? hy : (0.5 * (hy + hy_yneg_adj));
+        const double hy_ypos_seam     = (hy_ypos_adj == hy) ? hy : (0.5 * (hy + hy_ypos_adj));
+        const double inv_hx_xneg_seam = (hx_xneg_adj == hx) ? inv_hx : (1.0 / hx_xneg_seam);
+        const double inv_hy_yneg_seam = (hy_yneg_adj == hy) ? inv_hy : (1.0 / hy_yneg_seam);
 
         // 1. Interior u and v (row-packed SoA history)
         OPENMP_PARALLEL_FOR(if (nx * ny >= 32768))
@@ -818,13 +943,49 @@ void ConcatNSSolver2D::multistep_conv_diff_newtonian(
             const double v_xneg_ypos = i == 0 ? (j == ny - 1 ? v_xneg_ypos_corner : v_xneg_buffer[j + 1]) :
                                                 (j == ny - 1 ? v_ypos_buffer[i - 1] : v(i - 1, j + 1));
 
-            const double u_conv_x = u_xpos * (u_xpos + 2.0 * u_ij) - u_xneg * (u_xneg + 2.0 * u_ij);
-            const double u_conv_y = (u_ij + u_ypos) * (v_xneg_ypos + v_ypos) - (u_yneg + u_ij) * (v_xneg + v(i, j));
-            const double conv_now = -(qtr_inv_hx * u_conv_x + qtr_inv_hy * u_conv_y);
+            const double u_conv_x    = u_xpos * (u_xpos + 2.0 * u_ij) - u_xneg * (u_xneg + 2.0 * u_ij);
+            const double conv_x_term = (i == 0 && hx_xneg_adj != hx) ? (0.25 * inv_hx_xneg_seam * u_conv_x) :
+                                                                       (qtr_inv_hx * u_conv_x);
+            double       conv_y_term;
+            if ((i == 0 && hx_xneg_adj != hx) || (j == 0 && hy_yneg_adj != hy) || (j == ny - 1 && hy_ypos_adj != hy))
+            {
+                const double u_top = (j == ny - 1 && hy_ypos_adj != hy) ?
+                                         ((hy_ypos_adj * u_ij + hy * u_ypos) / (hy + hy_ypos_adj)) :
+                                         (0.5 * (u_ij + u_ypos));
+                const double u_bot = (j == 0 && hy_yneg_adj != hy) ?
+                                         ((hy * u_yneg + hy_yneg_adj * u_ij) / (hy + hy_yneg_adj)) :
+                                         (0.5 * (u_yneg + u_ij));
+                const double v_top = (i == 0 && hx_xneg_adj != hx) ?
+                                         ((hx_xneg_adj * v_xneg_ypos + hx * v_ypos) / (hx + hx_xneg_adj)) :
+                                         (0.5 * (v_xneg_ypos + v_ypos));
+                const double v_bot = (i == 0 && hx_xneg_adj != hx) ?
+                                         ((hx_xneg_adj * v_xneg + hx * v(i, j)) / (hx + hx_xneg_adj)) :
+                                         (0.5 * (v_xneg + v(i, j)));
+                conv_y_term        = (u_top * v_top - u_bot * v_bot) * inv_hy;
+            }
+            else
+            {
+                const double u_conv_y = (u_ij + u_ypos) * (v_xneg_ypos + v_ypos) - (u_yneg + u_ij) * (v_xneg + v(i, j));
+                conv_y_term           = qtr_inv_hy * u_conv_y;
+            }
+            const double conv_now = -(conv_x_term + conv_y_term);
 
-            const double diff_visc =
-                nu * ((u_xpos + u_xneg - 2.0 * u_ij) * inv_hx2 + (u_ypos + u_yneg - 2.0 * u_ij) * inv_hy2);
-            const double diff_now = diff_visc + (use_mhd ? u_temp(i, j) : 0.0);
+            const double u_diff_x = (i == 0 && hx_xneg_adj != hx) ?
+                                        (((u_xpos - u_ij) * inv_hx - (u_ij - u_xneg) / hx_xneg_adj) * inv_hx_xneg_seam) :
+                                        ((u_xpos + u_xneg - 2.0 * u_ij) * inv_hx2);
+            double u_diff_y;
+            if ((j == 0 && hy_yneg_adj != hy) || (j == ny - 1 && hy_ypos_adj != hy))
+            {
+                const double dy_top = (j == ny - 1) ? hy_ypos_seam : hy;
+                const double dy_bot = (j == 0) ? hy_yneg_seam : hy;
+                u_diff_y            = ((u_ypos - u_ij) / dy_top - (u_ij - u_yneg) / dy_bot) * inv_hy;
+            }
+            else
+            {
+                u_diff_y = (u_ypos + u_yneg - 2.0 * u_ij) * inv_hy2;
+            }
+            const double diff_visc = nu * (u_diff_x + u_diff_y);
+            const double diff_now  = diff_visc + (use_mhd ? u_temp(i, j) : 0.0);
 
             double* hu_row = hu_base + static_cast<size_t>(i) * row_stride;
             double  rhs    = c0 * conv_now + d0 * diff_now;
@@ -856,13 +1017,49 @@ void ConcatNSSolver2D::multistep_conv_diff_newtonian(
             const double u_xpos_yneg = j == 0 ? (i == nx - 1 ? u_xpos_yneg_corner : u_yneg_buffer[i + 1]) :
                                                 (i == nx - 1 ? u_xpos_buffer[j - 1] : u(i + 1, j - 1));
 
-            const double v_conv_x = (v_ij + v_xpos) * (u_xpos_yneg + u_xpos) - (v_xneg + v_ij) * (u_yneg + u(i, j));
-            const double v_conv_y = v_ypos * (v_ypos + 2.0 * v_ij) - v_yneg * (v_yneg + 2.0 * v_ij);
-            const double conv_now = -(qtr_inv_hx * v_conv_x + qtr_inv_hy * v_conv_y);
+            double conv_x_term;
+            if ((j == 0 && hy_yneg_adj != hy) || (i == 0 && hx_xneg_adj != hx) || (i == nx - 1 && hx_xpos_adj != hx))
+            {
+                const double v_right = (i == nx - 1 && hx_xpos_adj != hx) ?
+                                           ((hx_xpos_adj * v_ij + hx * v_xpos) / (hx + hx_xpos_adj)) :
+                                           (0.5 * (v_ij + v_xpos));
+                const double v_left  = (i == 0 && hx_xneg_adj != hx) ?
+                                           ((hx * v_xneg + hx_xneg_adj * v_ij) / (hx + hx_xneg_adj)) :
+                                           (0.5 * (v_xneg + v_ij));
+                const double u_right = (j == 0 && hy_yneg_adj != hy) ?
+                                           ((hy_yneg_adj * u_xpos_yneg + hy * u_xpos) / (hy + hy_yneg_adj)) :
+                                           (0.5 * (u_xpos_yneg + u_xpos));
+                const double u_left  = (j == 0 && hy_yneg_adj != hy) ?
+                                           ((hy_yneg_adj * u_yneg + hy * u(i, j)) / (hy + hy_yneg_adj)) :
+                                           (0.5 * (u_yneg + u(i, j)));
+                conv_x_term          = (v_right * u_right - v_left * u_left) * inv_hx;
+            }
+            else
+            {
+                const double v_conv_x = (v_ij + v_xpos) * (u_xpos_yneg + u_xpos) - (v_xneg + v_ij) * (u_yneg + u(i, j));
+                conv_x_term           = qtr_inv_hx * v_conv_x;
+            }
+            const double v_conv_y    = v_ypos * (v_ypos + 2.0 * v_ij) - v_yneg * (v_yneg + 2.0 * v_ij);
+            const double conv_y_term = (j == 0 && hy_yneg_adj != hy) ? (0.25 * inv_hy_yneg_seam * v_conv_y) :
+                                                                       (qtr_inv_hy * v_conv_y);
+            const double conv_now    = -(conv_x_term + conv_y_term);
 
-            const double diff_visc =
-                nu * ((v_xpos + v_xneg - 2.0 * v_ij) * inv_hx2 + (v_ypos + v_yneg - 2.0 * v_ij) * inv_hy2);
-            const double diff_now = diff_visc + (use_mhd ? v_temp(i, j) : 0.0);
+            double v_diff_x;
+            if ((i == 0 && hx_xneg_adj != hx) || (i == nx - 1 && hx_xpos_adj != hx))
+            {
+                const double dx_right = (i == nx - 1) ? hx_xpos_seam : hx;
+                const double dx_left  = (i == 0) ? hx_xneg_seam : hx;
+                v_diff_x              = ((v_xpos - v_ij) / dx_right - (v_ij - v_xneg) / dx_left) * inv_hx;
+            }
+            else
+            {
+                v_diff_x = (v_xpos + v_xneg - 2.0 * v_ij) * inv_hx2;
+            }
+            const double v_diff_y = (j == 0 && hy_yneg_adj != hy) ?
+                                        (((v_ypos - v_ij) * inv_hy - (v_ij - v_yneg) / hy_yneg_adj) * inv_hy_yneg_seam) :
+                                        ((v_ypos + v_yneg - 2.0 * v_ij) * inv_hy2);
+            const double diff_visc = nu * (v_diff_x + v_diff_y);
+            const double diff_now  = diff_visc + (use_mhd ? v_temp(i, j) : 0.0);
 
             double* hv_row = hv_base + static_cast<size_t>(i) * row_stride;
             double  rhs    = c0 * conv_now + d0 * diff_now;
