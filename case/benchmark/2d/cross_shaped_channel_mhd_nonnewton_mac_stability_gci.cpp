@@ -104,33 +104,93 @@ namespace
         return selection;
     }
 
+    double step_end_tolerance(double target_time, double dt_hint)
+    {
+        return std::max(128.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, std::abs(target_time)),
+                        1.0e-6 * std::max(dt_hint, 0.0));
+    }
+
     double compute_step_dt(double current_time, double total_time, const TimeStepSchedule& schedule)
     {
-        const double eps = 128.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, total_time);
-        if (current_time >= total_time - eps)
+        const double startup_tol =
+            schedule.has_startup_dt ? step_end_tolerance(schedule.startup_t_end, schedule.startup_dt) : 0.0;
+        const bool   in_startup_phase = schedule.has_startup_dt && current_time < schedule.startup_t_end - startup_tol;
+        const double phase_dt         = in_startup_phase ? schedule.startup_dt : schedule.base_dt;
+        const double total_tol        = step_end_tolerance(total_time, phase_dt);
+        if (current_time >= total_time - total_tol)
             return 0.0;
 
-        const bool   in_startup_phase = schedule.has_startup_dt && current_time < schedule.startup_t_end - eps;
-        const double phase_dt         = in_startup_phase ? schedule.startup_dt : schedule.base_dt;
-        const double phase_end        = in_startup_phase ? schedule.startup_t_end : total_time;
-        const double phase_remain     = std::max(0.0, phase_end - current_time);
-        const double total_remain     = std::max(0.0, total_time - current_time);
-
-        return std::min(phase_dt, std::min(phase_remain, total_remain));
+        const double phase_end    = in_startup_phase ? schedule.startup_t_end : total_time;
+        const double phase_tol    = in_startup_phase ? startup_tol : total_tol;
+        const double phase_remain = std::max(0.0, phase_end - current_time);
+        const double total_remain = std::max(0.0, total_time - current_time);
+        const double remain       = std::min(phase_remain, total_remain);
+        if (remain <= phase_tol)
+            return 0.0;
+        if (remain >= phase_dt - phase_tol)
+            return phase_dt;
+        return remain;
     }
+
+    struct PhaseTimeTracker
+    {
+        double current_time     = 0.0;
+        double phase_start_time = 0.0;
+        double phase_dt         = 0.0;
+        int    phase_step       = 0;
+
+        double advance(double dt_step, double total_time, const TimeStepSchedule& schedule)
+        {
+            const double dt_tol = 1.0e-12 * std::max(1.0, std::abs(phase_dt));
+            if (phase_step > 0 && std::abs(dt_step - phase_dt) <= dt_tol)
+            {
+                ++phase_step;
+                current_time = phase_start_time + static_cast<double>(phase_step) * phase_dt;
+            }
+            else if (phase_step == 0)
+            {
+                phase_start_time = current_time;
+                phase_dt         = dt_step;
+                phase_step       = 1;
+                current_time     = phase_start_time + dt_step;
+            }
+            else
+            {
+                current_time += dt_step;
+                phase_start_time = current_time;
+                phase_dt         = 0.0;
+                phase_step       = 0;
+            }
+
+            if (schedule.has_startup_dt &&
+                std::abs(current_time - schedule.startup_t_end) <=
+                    step_end_tolerance(schedule.startup_t_end, schedule.startup_dt))
+            {
+                current_time     = schedule.startup_t_end;
+                phase_start_time = current_time;
+                phase_dt         = 0.0;
+                phase_step       = 0;
+            }
+            if (std::abs(current_time - total_time) <= step_end_tolerance(total_time, dt_step))
+            {
+                current_time = total_time;
+            }
+            return current_time;
+        }
+    };
 
     int estimate_num_steps(double total_time, const TimeStepSchedule& schedule)
     {
-        int    step         = 0;
-        double current_time = 0.0;
+        int              step = 0;
+        PhaseTimeTracker tracker;
 
         while (true)
         {
-            const double dt_step = compute_step_dt(current_time, total_time, schedule);
+            const double dt_step = compute_step_dt(tracker.current_time, total_time, schedule);
             if (dt_step <= 0.0)
                 break;
 
-            current_time += dt_step;
+            tracker.advance(dt_step, total_time, schedule);
             ++step;
         }
 
@@ -2079,7 +2139,8 @@ int main(int argc, char* argv[])
 
     std::cout << "Starting MHD + Non-Newtonian stability simulation..." << std::endl;
 
-    double current_time          = 0.0;
+    PhaseTimeTracker time_tracker;
+    double           current_time = 0.0;
     double last_dt               = time_cfg.dt;
     int    step                  = 0;
     bool   diverged              = false;
@@ -2131,7 +2192,7 @@ int main(int argc, char* argv[])
                 scalar_solver->solve();
         }
 
-        current_time += dt_step;
+        current_time = time_tracker.advance(dt_step, case_param.T_total, time_step_schedule);
 
         const bool velocity_finite = representative_value_is_finite(u_A1) && representative_value_is_finite(v_A1);
         const bool scalar_finite   = !enable_scalar_transport || representative_value_is_finite(c_A1);

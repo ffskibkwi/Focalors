@@ -486,7 +486,11 @@ int main(int argc, char* argv[])
     const double dt = select_dt(h, case_param.dt_factor, diffusion_dt_factor, physics_cfg);
     if (!(dt > 0.0) || !std::isfinite(dt))
         throw std::runtime_error("Quarter case selected an invalid time step.");
-    const int estimated_steps = std::max(1, static_cast<int>(std::ceil(case_param.T_total / dt)));
+    const double dt_tol = std::max(
+        128.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, std::abs(case_param.T_total)),
+        1.0e-6 * dt);
+    const int estimated_steps =
+        (case_param.T_total <= dt_tol) ? 0 : std::max(1, static_cast<int>(std::ceil((case_param.T_total - dt_tol) / dt)));
     time_cfg.dt               = dt;
     time_cfg.t_max            = case_param.T_total;
     time_cfg.num_iterations   = estimated_steps;
@@ -563,9 +567,9 @@ int main(int argc, char* argv[])
     for (int step = 1; step <= estimated_steps; ++step)
     {
         const double remaining = case_param.T_total - current_time;
-        if (remaining <= 128.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, case_param.T_total))
+        if (remaining <= dt_tol)
             break;
-        const double dt_step = std::min(dt, remaining);
+        const double dt_step = (remaining < dt - dt_tol) ? remaining : dt;
         last_dt              = dt_step;
         time_cfg.dt          = dt_step;
         ns_solver.setTimeStep(dt_step);
@@ -574,7 +578,9 @@ int main(int argc, char* argv[])
         ns_solver.solve_nonnewton();
         if (scalar_solver)
             scalar_solver->solve();
-        current_time += dt_step;
+        current_time = (dt_step == dt) ? (static_cast<double>(step) * dt) : (current_time + dt_step);
+        if (std::abs(case_param.T_total - current_time) <= dt_tol)
+            current_time = case_param.T_total;
         final_step = step;
 
         const bool finite = std::isfinite(u_A2(0, 0)) && std::isfinite(v_A2(0, 0)) && std::isfinite(p_A2(0, 0));
