@@ -482,6 +482,12 @@ void ConcatNSSolver2D::init_nonnewton(Variable2D* in_mu_var,
 void ConcatNSSolver2D::solve_nonnewton()
 {
     PhysicsConfig& physics_cfg = PhysicsConfig::Get();
+    if (is_sfd_enabled() && physics_cfg.model_type != 0 && physics_cfg.viscosity_relax_alpha < 1.0)
+    {
+        throw std::invalid_argument(
+            "ConcatNSSolver2D::solve_nonnewton: SFD cannot run with viscosity_relax_alpha < 1.0 on non-Newtonian "
+            "models; set viscosity_relax_alpha = 1.0.");
+    }
 
     // 2. Calculate Viscosity (mu) based on current velocity field
     viscosity_update();
@@ -579,6 +585,7 @@ void ConcatNSSolver2D::solve_nonnewton()
         phys_boundary_update();
         nondiag_shared_boundary_update();
         diag_shared_boundary_update();
+        apply_sfd_if_enabled();
         return;
     }
 
@@ -609,6 +616,7 @@ void ConcatNSSolver2D::solve_nonnewton()
         phys_boundary_update();
         nondiag_shared_boundary_update();
         diag_shared_boundary_update();
+        apply_sfd_if_enabled();
         return;
     }
 
@@ -679,6 +687,7 @@ void ConcatNSSolver2D::solve_nonnewton()
     phys_boundary_update();
     nondiag_shared_boundary_update();
     diag_shared_boundary_update();
+    apply_sfd_if_enabled();
 }
 
 void ConcatNSSolver2D::viscosity_update()

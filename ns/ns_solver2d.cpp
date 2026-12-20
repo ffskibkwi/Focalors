@@ -104,6 +104,80 @@ void ConcatNSSolver2D::init_mhd(Variable2D* in_phi_var)
     mhd_module->init(in_phi_var);
 }
 
+void ConcatNSSolver2D::init_sfd(const SFDConfig& cfg)
+{
+    SFDModule2D::validate_config(cfg);
+    if (!cfg.enabled)
+    {
+        if (sfd_module)
+            sfd_module->disable();
+        return;
+    }
+
+    const PhysicsConfig& physics_cfg = PhysicsConfig::Get();
+    if ((mu_var != nullptr || physics_cfg.model_type != 0) && physics_cfg.viscosity_relax_alpha < 1.0)
+    {
+        throw std::invalid_argument(
+            "ConcatNSSolver2D::init_sfd: SFD cannot be combined with viscosity under-relaxation "
+            "(viscosity_relax_alpha < 1.0); set viscosity_relax_alpha = 1.0 for exact constitutive fixed-point "
+            "equivalence.");
+    }
+
+    if (!sfd_module)
+        sfd_module = std::make_unique<SFDModule2D>(u_var, v_var, cfg);
+    else
+        sfd_module->init(u_var, v_var, cfg);
+}
+
+void ConcatNSSolver2D::disable_sfd()
+{
+    if (sfd_module)
+        sfd_module->disable();
+}
+
+bool ConcatNSSolver2D::is_sfd_enabled() const
+{
+    return sfd_module && sfd_module->is_enabled();
+}
+
+void ConcatNSSolver2D::reset_sfd_filter()
+{
+    if (sfd_module)
+        sfd_module->reset_filter();
+}
+
+void ConcatNSSolver2D::sync_sfd_filter_to_current()
+{
+    if (sfd_module)
+        sfd_module->sync_filter_to_current();
+}
+
+bool ConcatNSSolver2D::write_sfd_filter_csv(const std::string& dir, const std::string& step_tag) const
+{
+    return sfd_module ? sfd_module->write_filter_csv(dir, step_tag) : false;
+}
+
+bool ConcatNSSolver2D::read_sfd_filter_csv(const std::string& dir, const std::string& step_tag)
+{
+    return sfd_module ? sfd_module->read_filter_csv(dir, step_tag) : false;
+}
+
+SFDMetrics ConcatNSSolver2D::get_last_sfd_metrics() const
+{
+    return sfd_module ? sfd_module->get_last_metrics() : SFDMetrics{};
+}
+
+void ConcatNSSolver2D::apply_sfd_if_enabled()
+{
+    if (!sfd_module || !sfd_module->is_enabled())
+        return;
+
+    sfd_module->apply(dt);
+    phys_boundary_update();
+    nondiag_shared_boundary_update();
+    diag_shared_boundary_update();
+}
+
 void ConcatNSSolver2D::setTimeStep(double in_dt)
 {
     dt = in_dt;
@@ -435,6 +509,7 @@ void ConcatNSSolver2D::solve()
         phys_boundary_update();
         nondiag_shared_boundary_update();
         diag_shared_boundary_update();
+        apply_sfd_if_enabled();
         return;
     }
 
@@ -465,6 +540,7 @@ void ConcatNSSolver2D::solve()
         phys_boundary_update();
         nondiag_shared_boundary_update();
         diag_shared_boundary_update();
+        apply_sfd_if_enabled();
         return;
     }
 
@@ -516,6 +592,7 @@ void ConcatNSSolver2D::solve()
     phys_boundary_update();
     nondiag_shared_boundary_update();
     diag_shared_boundary_update();
+    apply_sfd_if_enabled();
 }
 
 void ConcatNSSolver2D::euler_conv_diff_inner()

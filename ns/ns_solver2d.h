@@ -4,6 +4,7 @@
 
 #include "mhd_module_2d_mac.h"
 #include "pe/concat/concat_solver2d.h"
+#include "sfd_module_2d.h"
 
 #include <memory>
 #include <string>
@@ -47,6 +48,14 @@ public:
     // void init();
     void variable_check();
     void init_mhd(Variable2D* in_phi_var = nullptr);
+    void init_sfd(const SFDConfig& cfg);
+    void disable_sfd();
+    bool is_sfd_enabled() const;
+    void reset_sfd_filter();
+    void sync_sfd_filter_to_current();
+    bool write_sfd_filter_csv(const std::string& dir, const std::string& step_tag) const;
+    bool read_sfd_filter_csv(const std::string& dir, const std::string& step_tag);
+    SFDMetrics get_last_sfd_metrics() const;
     void setTimeStep(double in_dt);
     void set_time_scheme(TimeScheme2D scheme);
     TimeScheme2D get_time_scheme() const { return time_scheme; }
@@ -178,6 +187,7 @@ public:
                                      Variable2D&       vorticity_var);
 
 private:
+    void apply_sfd_if_enabled();
     void neumann_corner_closure_update();
     void stress_update_boundary_strip();
     void ensure_multistep_storage();
@@ -217,6 +227,7 @@ protected:
     std::unordered_map<Domain2DUniform*, double>& xpos_yneg_corner_map;
 
     std::unique_ptr<MHDModule2D> mhd_module;
+    std::unique_ptr<SFDModule2D> sfd_module;
 
     // Multi-step time integration and incremental pressure correction state (lazily allocated)
     TimeScheme2D time_scheme          = TimeScheme2D::FE;

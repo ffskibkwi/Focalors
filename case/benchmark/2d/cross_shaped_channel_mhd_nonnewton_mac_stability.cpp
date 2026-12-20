@@ -186,6 +186,11 @@ namespace
             IO::read_number(para_map, "steady_residual_tol", steady_residual_tol);
             IO::read_number(para_map, "steady_min_steps", steady_min_steps);
             IO::read_number(para_map, "steady_converged_hits", steady_converged_hits);
+            IO::read_number(para_map, "sfd_enabled", sfd_enabled);
+            IO::read_number(para_map, "sfd_chi", sfd_chi);
+            IO::read_number(para_map, "sfd_delta", sfd_delta);
+            IO::read_number(para_map, "sfd_reset_interval", sfd_reset_interval);
+            IO::read_number(para_map, "sfd_restart_load_filter", sfd_restart_load_filter);
 
             if (perturb_stream_sign == 0)
                 perturb_stream_sign = 1;
@@ -203,6 +208,22 @@ namespace
                 throw std::runtime_error("steady_residual_tol must be finite and > 0.");
             if (steady_min_steps <= 0 || steady_converged_hits <= 0)
                 throw std::runtime_error("steady_min_steps and steady_converged_hits must be positive.");
+            if (sfd_enabled != 0 && sfd_enabled != 1)
+                throw std::runtime_error("sfd_enabled must be 0 or 1.");
+            if (sfd_reset_interval < 0)
+                throw std::invalid_argument("sfd_reset_interval must be >= 0 (0 disables periodic reset).");
+            if (sfd_restart_load_filter != 0 && sfd_restart_load_filter != 1)
+                throw std::invalid_argument("sfd_restart_load_filter must be 0 or 1.");
+            if (sfd_enabled == 1)
+            {
+                SFDModule2D::validate_config(SFDConfig{true, sfd_chi, sfd_delta});
+                if (model_type != 0 && viscosity_relax_alpha < 1.0)
+                {
+                    throw std::invalid_argument(
+                        "sfd_enabled=1 cannot be combined with viscosity_relax_alpha < 1.0 for non-Newtonian "
+                        "models; set viscosity_relax_alpha = 1.0.");
+                }
+            }
         }
 
         bool record_paras() override
@@ -224,7 +245,12 @@ namespace
                 .record("steady_stop_enabled", steady_stop_enabled)
                 .record("steady_residual_tol", steady_residual_tol)
                 .record("steady_min_steps", steady_min_steps)
-                .record("steady_converged_hits", steady_converged_hits);
+                .record("steady_converged_hits", steady_converged_hits)
+                .record("sfd_enabled", sfd_enabled)
+                .record("sfd_chi", sfd_chi)
+                .record("sfd_delta", sfd_delta)
+                .record("sfd_reset_interval", sfd_reset_interval)
+                .record("sfd_restart_load_filter", sfd_restart_load_filter);
 
             return true;
         }
@@ -244,6 +270,11 @@ namespace
         double steady_residual_tol                 = 1.0e-8;
         int    steady_min_steps                    = 10;
         int    steady_converged_hits               = 5;
+        int    sfd_enabled                         = 0;
+        double sfd_chi                             = 0.0;
+        double sfd_delta                           = 0.0;
+        int    sfd_reset_interval                  = 0;
+        int    sfd_restart_load_filter             = 1;
     };
 
     struct StabilityMetrics
@@ -1057,7 +1088,11 @@ namespace
                            double                                   max_fo_observed,
                            double                                   final_cfl,
                            double                                   final_fo,
-                           double                                   max_mu_observed)
+                           double                                   max_mu_observed,
+                           double                                   final_r_qdot_linf,
+                           double                                   final_sfd_diff_linf,
+                           double                                   final_sfd_forcing_linf,
+                           double                                   final_effective_unmodified_res_linf)
     {
         std::ofstream out(case_param.root_dir + "/stability_summary.csv");
         if (!out.is_open())
@@ -1076,7 +1111,9 @@ namespace
                "steady_stop_enabled,steady_residual_tol,steady_min_steps,steady_converged_hits,"
                "steady_residual_final,steady_reached,"
                "time_scheme,incremental_pressure,pressure_field_kind,dt_base,dt_last,"
-               "max_cfl_observed,max_fo_observed,final_cfl,final_fo,max_mu_observed\n";
+               "max_cfl_observed,max_fo_observed,final_cfl,final_fo,max_mu_observed,"
+               "sfd_enabled,sfd_chi,sfd_delta,sfd_reset_interval,"
+               "r_qdot_linf_final,sfd_diff_linf_final,sfd_forcing_linf_final,effective_unmodified_res_linf_final\n";
 
         const StabilityMetrics final_metrics =
             summary_acc.has_last_metrics ? summary_acc.last_metrics : StabilityMetrics {};
@@ -1100,7 +1137,10 @@ namespace
             << "," << (steady_reached ? 1 : 0) << "," << case_param.time_scheme << ","
             << case_param.incremental_pressure << "," << pressure_field_kind << "," << dt_base << "," << final_dt << ","
             << max_cfl_observed << "," << max_fo_observed << "," << final_cfl << "," << final_fo << ","
-            << max_mu_observed << "\n";
+            << max_mu_observed << "," << case_param.sfd_enabled << "," << case_param.sfd_chi << ","
+            << case_param.sfd_delta << "," << case_param.sfd_reset_interval << "," << final_r_qdot_linf << ","
+            << final_sfd_diff_linf << "," << final_sfd_forcing_linf << "," << final_effective_unmodified_res_linf
+            << "\n";
     }
 
     bool representative_value_is_finite(const field2& field)
@@ -1167,6 +1207,20 @@ namespace
         }
 
         return std::sqrt(diff_sq / std::max(norm_sq, SMALL_NUMBER));
+    }
+
+    double compute_max_abs_field_update(Variable2D& var, const std::unordered_map<Domain2DUniform*, field2>& previous)
+    {
+        double max_abs = 0.0;
+        for (auto* domain : var.geometry->domains)
+        {
+            const field2& current = *var.field_map.at(domain);
+            const field2& prior   = previous.at(domain);
+            const int     n       = current.get_size_n();
+            for (int idx = 0; idx < n; ++idx)
+                max_abs = std::max(max_abs, std::abs(current.value[idx] - prior.value[idx]));
+        }
+        return max_abs;
     }
 } // namespace
 
@@ -1653,6 +1707,13 @@ int main(int argc, char* argv[])
     ns_solver.init_nonnewton(&mu, &tau_xx, &tau_yy, &tau_xy, enable_mhd ? &phi : nullptr);
     ns_solver.set_time_scheme(parsed_time_scheme);
     ns_solver.set_incremental_pressure(case_param.incremental_pressure != 0);
+    if (case_param.sfd_enabled != 0)
+    {
+        ns_solver.init_sfd(SFDConfig{true, case_param.sfd_chi, case_param.sfd_delta});
+        std::cout << "Encapsulated SFD enabled: chi=" << case_param.sfd_chi << ", delta=" << case_param.sfd_delta
+                  << ", reset_interval=" << case_param.sfd_reset_interval
+                  << ", restart_load_filter=" << case_param.sfd_restart_load_filter << std::endl;
+    }
     std::unique_ptr<ScalarSolver2D> scalar_solver;
     if (enable_scalar_transport)
         scalar_solver = std::make_unique<ScalarSolver2D>(&u, &v, &c, nr, scalar_scheme);
@@ -1684,6 +1745,41 @@ int main(int argc, char* argv[])
             std::cout << "Applying post-restart local streamfunction perturbation." << std::endl;
         apply_local_streamfunction_perturbation(
             case_param, u, v, reference_domain_width, geometry_center_x, geometry_center_y);
+    }
+    if (restart_info.enabled && case_param.sfd_enabled != 0)
+    {
+        if (case_param.perturb_after_restart != 0)
+        {
+            std::cout << "[WARNING] Encapsulated SFD: perturb_after_restart=1 applied; deferring SFD filter "
+                         "initialization to first post-projection step instead of loading checkpoint filter."
+                      << std::endl;
+            ns_solver.reset_sfd_filter();
+        }
+        else if (case_param.sfd_restart_load_filter != 0)
+        {
+            const std::string step_tag = std::to_string(restart_info.step);
+            if (ns_solver.read_sfd_filter_csv(restart_info.final_dir, step_tag))
+            {
+                std::cout << "[Restart SFD] Loaded persisted SFD filter (u_sfd_bar, v_sfd_bar) from "
+                          << restart_info.final_dir << " (step=" << step_tag << ")." << std::endl;
+            }
+            else
+            {
+                std::cout << "[WARNING] Encapsulated SFD: checkpoint filter files (u_sfd_bar/v_sfd_bar) not found in "
+                          << restart_info.final_dir << " for step=" << step_tag
+                          << "; falling back to lazy post-projection initialization (q_bar := q*). "
+                             "Filter phase from prior run is not preserved."
+                          << std::endl;
+                ns_solver.reset_sfd_filter();
+            }
+        }
+        else
+        {
+            std::cout << "[Restart SFD] sfd_restart_load_filter=0; using lazy post-projection initialization "
+                         "(q_bar := q*)."
+                      << std::endl;
+            ns_solver.reset_sfd_filter();
+        }
     }
     ns_solver.phys_boundary_update();
     ns_solver.nondiag_shared_boundary_update();
@@ -1791,7 +1887,10 @@ int main(int argc, char* argv[])
         steady_history.open(case_param.root_dir + "/steady_history.csv");
         if (!steady_history.is_open())
             throw std::runtime_error("Failed to open steady_history.csv for writing.");
-        steady_history << std::setprecision(16) << "step,time,dt,u_residual,v_residual,max_residual,converged_hits\n";
+        steady_history << std::setprecision(16) << "step,time,dt,u_residual,v_residual,max_residual,converged_hits";
+        if (case_param.sfd_enabled != 0)
+            steady_history << ",r_qdot_linf,sfd_diff_linf,sfd_diff_l2,sfd_forcing_linf,effective_unmodified_res_linf";
+        steady_history << "\n";
     }
 
     StabilitySummaryAccumulator summary_accumulator;
@@ -1809,13 +1908,22 @@ int main(int argc, char* argv[])
                   << ", converged_hits=" << case_param.steady_converged_hits << std::endl;
     }
 
-    double steady_residual_final = std::numeric_limits<double>::infinity();
-    int    steady_hits           = 0;
-    bool   steady_reached        = false;
+    double steady_residual_final               = std::numeric_limits<double>::infinity();
+    double final_r_qdot_linf                   = std::numeric_limits<double>::quiet_NaN();
+    double final_sfd_diff_linf                 = std::numeric_limits<double>::quiet_NaN();
+    double final_sfd_forcing_linf              = std::numeric_limits<double>::quiet_NaN();
+    double final_effective_unmodified_res_linf = std::numeric_limits<double>::quiet_NaN();
+    int    steady_hits                         = 0;
+    bool   steady_reached                      = false;
     write_history_row(stability_history, 0, 0.0, time_cfg.dt, initial_metrics);
     stability_history.flush();
     if (case_param.steady_stop_enabled != 0)
-        steady_history << 0 << ",0," << time_cfg.dt << ",inf,inf,inf,0\n";
+    {
+        steady_history << 0 << ",0," << time_cfg.dt << ",inf,inf,inf,0";
+        if (case_param.sfd_enabled != 0)
+            steady_history << ",inf,inf,inf,inf,inf";
+        steady_history << "\n";
+    }
     summary_accumulator.update(initial_metrics, 0, 0.0);
     write_point_probe_row(point_probes, section_monitors, u, v, 0, 0.0, time_cfg.dt);
     write_section_integral_row(section_integrals, section_monitors, u, v, 0, 0.0, time_cfg.dt);
@@ -1900,11 +2008,33 @@ int main(int argc, char* argv[])
 
         if (case_param.steady_stop_enabled != 0)
         {
-            const double u_residual = compute_relative_field_update(u, previous_u_fields);
-            const double v_residual = compute_relative_field_update(v, previous_v_fields);
-            steady_residual_final   = std::max(u_residual, v_residual);
+            const double     u_residual = compute_relative_field_update(u, previous_u_fields);
+            const double     v_residual = compute_relative_field_update(v, previous_v_fields);
+            steady_residual_final       = std::max(u_residual, v_residual);
+            const double u_abs_diff     = compute_max_abs_field_update(u, previous_u_fields);
+            const double v_abs_diff     = compute_max_abs_field_update(v, previous_v_fields);
+            const double r_qdot_linf    = std::max(u_abs_diff, v_abs_diff) / dt_step;
+            const SFDMetrics sfd_m      = ns_solver.get_last_sfd_metrics();
+            // Dimensionally consistent [U/T] L_inf upper bound on unmodified NS time-derivative residual:
+            //   ||(q* - q^n)/dt||_inf <= ||(q^{n+1} - q^n)/dt||_inf + chi * ||q* - q_bar^n||_inf.
+            const double sfd_forcing_linf = (case_param.sfd_enabled == 0) ? 0.0 : sfd_m.forcing_linf;
+            const double effective_unmodified_res_linf =
+                (case_param.sfd_enabled == 0) ? r_qdot_linf : (r_qdot_linf + sfd_forcing_linf);
+            const double sfd_damping_guard =
+                (case_param.sfd_enabled == 0) ? 0.0 : (std::max(1.0, case_param.sfd_chi) * sfd_m.diff_linf);
 
-            if (step >= case_param.steady_min_steps && steady_residual_final < case_param.steady_residual_tol)
+            final_r_qdot_linf                   = r_qdot_linf;
+            final_sfd_diff_linf                 = (case_param.sfd_enabled == 0) ? std::numeric_limits<double>::quiet_NaN() : sfd_m.diff_linf;
+            final_sfd_forcing_linf              = (case_param.sfd_enabled == 0) ? std::numeric_limits<double>::quiet_NaN() : sfd_forcing_linf;
+            final_effective_unmodified_res_linf = effective_unmodified_res_linf;
+
+            const bool sfd_ok =
+                (case_param.sfd_enabled == 0) ||
+                (sfd_m.initialized && sfd_m.forcing_active &&
+                 effective_unmodified_res_linf < case_param.steady_residual_tol &&
+                 sfd_damping_guard < case_param.steady_residual_tol);
+
+            if (step >= case_param.steady_min_steps && steady_residual_final < case_param.steady_residual_tol && sfd_ok)
                 ++steady_hits;
             else
                 steady_hits = 0;
@@ -1912,11 +2042,19 @@ int main(int argc, char* argv[])
             if (step <= 5 || step % history_output_step == 0 || steady_hits >= case_param.steady_converged_hits)
             {
                 std::cout << "steady step=" << step << ", residual(u,v,max)=(" << u_residual << "," << v_residual << ","
-                          << steady_residual_final << "), hits=" << steady_hits << "/"
-                          << case_param.steady_converged_hits << std::endl;
+                          << steady_residual_final << ")";
+                if (case_param.sfd_enabled != 0)
+                    std::cout << ", r_qdot_linf=" << r_qdot_linf << ", sfd_diff(linf,l2)=(" << sfd_m.diff_linf << ","
+                              << sfd_m.diff_l2 << "), sfd_forcing_linf=" << sfd_forcing_linf
+                              << ", eff_unmod_res_linf=" << effective_unmodified_res_linf;
+                std::cout << ", hits=" << steady_hits << "/" << case_param.steady_converged_hits << std::endl;
             }
             steady_history << step << "," << current_time << "," << dt_step << "," << u_residual << "," << v_residual
-                           << "," << steady_residual_final << "," << steady_hits << "\n";
+                           << "," << steady_residual_final << "," << steady_hits;
+            if (case_param.sfd_enabled != 0)
+                steady_history << "," << r_qdot_linf << "," << sfd_m.diff_linf << "," << sfd_m.diff_l2 << ","
+                               << sfd_forcing_linf << "," << effective_unmodified_res_linf;
+            steady_history << "\n";
             steady_history.flush();
 
             for (auto* domain : u.geometry->domains)
@@ -1929,9 +2067,25 @@ int main(int argc, char* argv[])
             {
                 steady_reached = true;
                 std::cout << "Steady state reached at step=" << step << ", residual=" << steady_residual_final
-                          << std::endl;
+                          << ", eff_unmod_res_linf=" << effective_unmodified_res_linf << std::endl;
                 break;
             }
+        }
+        else if (case_param.sfd_enabled != 0)
+        {
+            const SFDMetrics sfd_m = ns_solver.get_last_sfd_metrics();
+            final_sfd_diff_linf    = sfd_m.diff_linf;
+            final_sfd_forcing_linf = sfd_m.forcing_linf;
+        }
+
+        // Liguori et al. (2021) periodic filter reset: q_bar <- q without deferring next-step damping.
+        if (case_param.sfd_enabled != 0 && case_param.sfd_reset_interval > 0 &&
+            (step % case_param.sfd_reset_interval == 0))
+        {
+            ns_solver.sync_sfd_filter_to_current();
+            steady_hits = 0;
+            std::cout << "[SFD Reset] Periodic filter sync (q_bar <- q) at step=" << step
+                      << ", t=" << current_time << std::endl;
         }
 
         const bool need_postprocess_output = (step % postprocess_output_step == 0);
@@ -2006,18 +2160,18 @@ int main(int argc, char* argv[])
 
         const int runtime_final_step = requested_step_to_save > 0 ? requested_step_to_save : step;
         ns_solver.raw_vorticity_update(vorticity);
+        // Synchronize mu and stress with the final velocity field before writing final/mu and final/tau_*
+        // (eliminates the 1-step lag where mu was previously written from step-start velocity).
+        ns_solver.viscosity_update();
+        ns_solver.mu_shared_boundary_field_update();
+        ns_solver.stress_update();
+        ns_solver.tau_xy_shared_boundary_field_update();
+
         IO::write_csv(u, case_param.root_dir + "/final/u_" + std::to_string(runtime_final_step));
         IO::write_csv(v, case_param.root_dir + "/final/v_" + std::to_string(runtime_final_step));
         IO::write_csv(vorticity, case_param.root_dir + "/final/vorticity_" + std::to_string(runtime_final_step));
         IO::write_csv(p, case_param.root_dir + "/final/p_" + std::to_string(runtime_final_step));
         IO::write_csv(mu, case_param.root_dir + "/final/mu_" + std::to_string(runtime_final_step));
-        if (ns_solver.get_time_scheme() != TimeScheme2D::FE)
-        {
-            ns_solver.viscosity_update();
-            ns_solver.mu_shared_boundary_field_update();
-            ns_solver.stress_update();
-            ns_solver.tau_xy_shared_boundary_field_update();
-        }
         IO::write_csv(tau_xx, case_param.root_dir + "/final/tau_xx_" + std::to_string(runtime_final_step));
         IO::write_csv(tau_yy, case_param.root_dir + "/final/tau_yy_" + std::to_string(runtime_final_step));
         IO::write_csv(tau_xy, case_param.root_dir + "/final/tau_xy_" + std::to_string(runtime_final_step));
@@ -2025,6 +2179,12 @@ int main(int argc, char* argv[])
             IO::write_csv(phi, case_param.root_dir + "/final/phi_" + std::to_string(runtime_final_step));
         if (enable_scalar_transport)
             IO::write_csv(c, case_param.root_dir + "/final/c_" + std::to_string(runtime_final_step));
+        if (case_param.sfd_enabled != 0)
+        {
+            if (!ns_solver.write_sfd_filter_csv(case_param.root_dir + "/final", std::to_string(runtime_final_step)))
+                std::cout << "[WARNING] Encapsulated SFD: skipped writing filter checkpoint (filter not initialized)."
+                          << std::endl;
+        }
     }
 
     point_probes.flush();
@@ -2058,7 +2218,11 @@ int main(int argc, char* argv[])
                       max_fo_observed,
                       final_stab_nums.max_cfl,
                       final_stab_nums.max_fo,
-                      max_mu_observed);
+                      max_mu_observed,
+                      final_r_qdot_linf,
+                      final_sfd_diff_linf,
+                      final_sfd_forcing_linf,
+                      final_effective_unmodified_res_linf);
     std::cout << "Simulation finished with run_status=" << run_status << ", final_step=" << step
               << ", final_time=" << std::setprecision(16) << current_time << ", dt_last=" << last_dt
               << ", pressure_field_kind=" << pressure_field_kind << ", max_cfl_observed=" << max_cfl_observed
