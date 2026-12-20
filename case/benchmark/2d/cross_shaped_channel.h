@@ -68,6 +68,7 @@ public:
         IO::read_number(para_map, "startup_t_end", startup_t_end);
         IO::read_number(para_map, "T_total", T_total);
         IO::read_number(para_map, "pv_output_step", pv_output_step);
+        IO::read_number(para_map, "pv_output_t_start", pv_output_t_start);
         time_scheme_explicit = IO::read_string(para_map, "time_scheme", time_scheme);
         std::transform(time_scheme.begin(), time_scheme.end(), time_scheme.begin(), [](unsigned char c) {
             return static_cast<char>(std::tolower(c));
@@ -148,6 +149,7 @@ public:
             .record("startup_t_end", startup_t_end)
             .record("T_total", T_total)
             .record("pv_output_step", pv_output_step)
+            .record("pv_output_t_start", pv_output_t_start)
             .record("gmres_m", gmres_m)
             .record("gmres_tol", gmres_tol)
             .record("gmres_max_iter", gmres_max_iter)
@@ -216,8 +218,9 @@ public:
     double startup_dt_factor =
         -1.0;                    // Optional startup dt factor. Disabled when <= 0. Use a smaller value than dt_factor.
     double startup_t_end  = 0.0; // Optional startup segment end time. Disabled when <= 0.
-    double T_total        = 105.0; // 70 * 1.5
-    int    pv_output_step = 0;     // 循环输出时刻间隔步数 (0 表示使用 num_iterations/10)
+    double T_total           = 105.0; // 70 * 1.5
+    int    pv_output_step    = 0;     // 循环输出时刻间隔步数 (0 表示使用 num_iterations/10)
+    double pv_output_t_start = 0.0;   // 开始写入全场快照的最小无量纲时间（<=0 表示全程按 pv_output_step 写入）
     std::string time_scheme                   = "ab3_ab2";
     int         incremental_pressure          = 1;
     bool        time_scheme_explicit          = false;

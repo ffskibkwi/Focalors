@@ -23,9 +23,10 @@
 
 namespace
 {
-    constexpr double EXPLICIT_DIFFUSION_DT_FACTOR = 0.20;
-    constexpr double MAGNETIC_DT_FACTOR           = 0.50;
-    constexpr double SMALL_NUMBER                 = 1.0e-12;
+    constexpr double EXPLICIT_DIFFUSION_DT_FACTOR_FE = 0.20;
+    constexpr double EXPLICIT_DIFFUSION_DT_FACTOR_AB = 0.10;
+    constexpr double MAGNETIC_DT_FACTOR              = 0.50;
+    constexpr double SMALL_NUMBER                    = 1.0e-12;
 
     double scale_viscosity_to_solver_units(double viscosity_value, const PhysicsConfig& physics_cfg)
     {
@@ -36,12 +37,12 @@ namespace
         return scale > 0.0 ? viscosity_value / scale : viscosity_value;
     }
 
-    double select_dt(double h, double dt_factor, const PhysicsConfig& physics_cfg)
+    double select_dt(double h, double dt_factor, double diffusion_dt_factor, const PhysicsConfig& physics_cfg)
     {
         const double convective_dt = dt_factor * h;
         const double viscosity_raw = physics_cfg.model_type == 0 ? physics_cfg.nu : physics_cfg.mu_max;
         const double viscosity     = scale_viscosity_to_solver_units(viscosity_raw, physics_cfg);
-        const double diffusion_dt  = viscosity > 0.0 ? EXPLICIT_DIFFUSION_DT_FACTOR * h * h / viscosity :
+        const double diffusion_dt  = viscosity > 0.0 ? diffusion_dt_factor * h * h / viscosity :
                                                        std::numeric_limits<double>::infinity();
         const double b_sq =
             physics_cfg.Bx * physics_cfg.Bx + physics_cfg.By * physics_cfg.By + physics_cfg.Bz * physics_cfg.Bz;
@@ -73,6 +74,7 @@ namespace
         physics_cfg.set_magnetic_field(case_param.Bx, case_param.By, case_param.Bz);
         physics_cfg.set_model_type(case_param.model_type);
         physics_cfg.set_gamma_ref(case_param.gamma_ref);
+        physics_cfg.set_viscosity_relax_alpha(case_param.viscosity_relax_alpha);
 
         if (case_param.model_type == 1)
         {
@@ -284,6 +286,27 @@ int main(int argc, char* argv[])
     if (enable_scalar_transport && Pe <= 0.0)
         throw std::runtime_error("Scalar transport requires Re * Sc > 0.");
 
+    TimeScheme2D parsed_time_scheme = parse_time_scheme_2d(case_param.time_scheme);
+    if (parsed_time_scheme != TimeScheme2D::FE && enable_scalar_transport)
+    {
+        if (case_param.time_scheme_explicit)
+        {
+            std::cerr << "Error: Non-FE time_scheme requires Sc=0 because ScalarSolver2D remains explicit Forward Euler "
+                         "(got time_scheme=" << case_param.time_scheme << ", Sc=" << Sc << ")." << std::endl;
+            return 1;
+        }
+        std::cerr << "[WARNING] Default time_scheme=" << case_param.time_scheme
+                  << " (incremental_pressure=" << case_param.incremental_pressure << ") is incompatible with Sc>0 (Sc="
+                  << Sc << ") because ScalarSolver2D remains explicit Forward Euler; "
+                  << "automatically falling back to time_scheme=fe, incremental_pressure=0 (p_hat_dt)." << std::endl;
+        case_param.time_scheme          = "fe";
+        case_param.incremental_pressure = 0;
+        parsed_time_scheme              = TimeScheme2D::FE;
+    }
+    const double diffusion_dt_factor =
+        (parsed_time_scheme == TimeScheme2D::FE) ? EXPLICIT_DIFFUSION_DT_FACTOR_FE : EXPLICIT_DIFFUSION_DT_FACTOR_AB;
+    const std::string pressure_field_kind = (case_param.incremental_pressure != 0) ? "p_phys" : "p_hat_dt";
+
     configure_physics(case_param);
     PhysicsConfig&       physics_cfg = PhysicsConfig::Get();
     EnvironmentConfig&   env_cfg     = EnvironmentConfig::Get();
@@ -453,12 +476,14 @@ int main(int argc, char* argv[])
     ConcatPoissonSolver2D p_solver(&p);
     ConcatNSSolver2D      ns_solver(&u, &v, &p, &p_solver);
     ns_solver.init_nonnewton(&mu, &tau_xx, &tau_yy, &tau_xy, enable_mhd ? &phi : nullptr);
+    ns_solver.set_time_scheme(parsed_time_scheme);
+    ns_solver.set_incremental_pressure(case_param.incremental_pressure != 0);
     ns_solver.p_solver->set_parameter(case_param.gmres_m, case_param.gmres_tol, case_param.gmres_max_iter);
     std::unique_ptr<ScalarSolver2D> scalar_solver;
     if (enable_scalar_transport)
         scalar_solver = std::make_unique<ScalarSolver2D>(&u, &v, &c, nr, scalar_scheme);
 
-    const double dt = select_dt(h, case_param.dt_factor, physics_cfg);
+    const double dt = select_dt(h, case_param.dt_factor, diffusion_dt_factor, physics_cfg);
     if (!(dt > 0.0) || !std::isfinite(dt))
         throw std::runtime_error("Quarter case selected an invalid time step.");
     const int estimated_steps = std::max(1, static_cast<int>(std::ceil(case_param.T_total / dt)));
@@ -467,13 +492,26 @@ int main(int argc, char* argv[])
     time_cfg.num_iterations   = estimated_steps;
     case_param.max_step       = estimated_steps;
 
+    std::cout << "Time Step Selection:" << std::endl;
+    std::cout << "  time_scheme: " << case_param.time_scheme << std::endl;
+    std::cout << "  incremental_pressure: " << case_param.incremental_pressure << " (" << pressure_field_kind << ")"
+              << std::endl;
+    std::cout << "  diffusion_dt_factor: " << diffusion_dt_factor << std::endl;
+    std::cout << "  viscosity_relax_alpha: " << physics_cfg.viscosity_relax_alpha << std::endl;
+    std::cout << "  dt_selected: " << dt << ", estimated_total_steps: " << estimated_steps << std::endl;
+
     const bool should_record_paras = case_param.record_paras();
     if (should_record_paras)
     {
         case_param.paras_record.record("quarter_domain", 1)
             .record("symmetry_x", std::string("XNegative:A2,A5"))
             .record("symmetry_y", std::string("YNegative:A2,A3"))
-            .record("dt_selected", dt)
+            .record("time_scheme", case_param.time_scheme)
+            .record("incremental_pressure", case_param.incremental_pressure)
+            .record("pressure_field_kind", pressure_field_kind)
+            .record("diffusion_dt_factor", diffusion_dt_factor)
+            .record_high_precision("dt_selected", dt)
+            .record_high_precision("dt_base", dt)
             .record("estimated_total_steps", estimated_steps)
             .record("steady_stop_enabled", steady_stop_enabled)
             .record("steady_residual_tol", steady_residual_tol)
@@ -520,6 +558,7 @@ int main(int argc, char* argv[])
     write_symmetry_row(symmetry_out, 0, 0.0, u, v, tau_xy, &A2, &A3, &A5, steady_residual, steady_hits);
 
     double current_time = 0.0;
+    double last_dt      = dt;
     int    final_step   = 0;
     for (int step = 1; step <= estimated_steps; ++step)
     {
@@ -527,6 +566,7 @@ int main(int argc, char* argv[])
         if (remaining <= 128.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, case_param.T_total))
             break;
         const double dt_step = std::min(dt, remaining);
+        last_dt              = dt_step;
         time_cfg.dt          = dt_step;
         ns_solver.setTimeStep(dt_step);
         if (scalar_solver)
@@ -577,6 +617,13 @@ int main(int argc, char* argv[])
     ns_solver.phys_boundary_update();
     ns_solver.nondiag_shared_boundary_update();
     ns_solver.diag_shared_boundary_update();
+    if (ns_solver.get_time_scheme() != TimeScheme2D::FE)
+    {
+        ns_solver.viscosity_update();
+        ns_solver.mu_shared_boundary_field_update();
+        ns_solver.stress_update();
+        ns_solver.tau_xy_shared_boundary_field_update();
+    }
     ns_solver.raw_vorticity_update(vorticity);
     IO::write_csv(u, case_param.root_dir + "/final/u_" + std::to_string(final_step));
     IO::write_csv(v, case_param.root_dir + "/final/v_" + std::to_string(final_step));
@@ -591,7 +638,15 @@ int main(int argc, char* argv[])
     if (enable_scalar_transport)
         IO::write_csv(c, case_param.root_dir + "/final/c_" + std::to_string(final_step));
 
+    if (should_record_paras)
+    {
+        case_param.paras_record.record("final_step", final_step)
+            .record_high_precision("final_time", current_time)
+            .record_high_precision("dt_last", last_dt);
+    }
+
     std::cout << "Quarter-domain symmetric run finished: step=" << final_step << ", time=" << current_time
+              << ", dt_last=" << last_dt << ", pressure_field_kind=" << pressure_field_kind
               << ", steady_reached=" << (steady_reached ? 1 : 0) << ", steady_residual=" << steady_residual
               << std::endl;
     return 0;

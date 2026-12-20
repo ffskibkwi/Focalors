@@ -1935,7 +1935,8 @@ int main(int argc, char* argv[])
         }
 
         const bool need_postprocess_output = (step % postprocess_output_step == 0);
-        const bool need_pv_output          = (step % pv_output_step == 0);
+        const bool need_pv_output =
+            (step % pv_output_step == 0) && (current_time + 1.0e-12 >= case_param.pv_output_t_start);
         const bool need_history_output     = (step % history_output_step == 0);
 
         if (need_postprocess_output || need_pv_output || need_history_output)
