@@ -973,7 +973,7 @@ namespace
         return b;
     }
 
-    Cross5Bundle build_cross5_physical_bc(int N2, bool enable_mhd, double u_inlet = 1.0)
+    Cross5Bundle build_cross5_physical_bc(int N2, bool enable_mhd, double u_inlet = 1.0, bool phi_all_neumann = false)
     {
         Cross5Bundle b;
         b.h  = std::make_unique<MultiDomainHarness>();
@@ -1020,10 +1020,13 @@ namespace
         set_neumann(b.h->v_var, b.A5, LocationType::YPositive, 0.0);
         set_dirichlet(b.h->p_var, b.A5, LocationType::YPositive, 0.0);
 
-        set_dirichlet(b.h->phi_var, b.A1, LocationType::XNegative, 0.0);
-        set_dirichlet(b.h->phi_var, b.A3, LocationType::XPositive, 0.0);
-        set_dirichlet(b.h->phi_var, b.A4, LocationType::YNegative, 0.0);
-        set_dirichlet(b.h->phi_var, b.A5, LocationType::YPositive, 0.0);
+        if (!phi_all_neumann)
+        {
+            set_dirichlet(b.h->phi_var, b.A1, LocationType::XNegative, 0.0);
+            set_dirichlet(b.h->phi_var, b.A3, LocationType::XPositive, 0.0);
+            set_dirichlet(b.h->phi_var, b.A4, LocationType::YNegative, 0.0);
+            set_dirichlet(b.h->phi_var, b.A5, LocationType::YPositive, 0.0);
+        }
 
         b.h->init_solvers(enable_mhd);
         return b;
@@ -2386,7 +2389,7 @@ namespace
     }
     void run_suite_8_output_state(const CarreauParams& cp, bool enable_mhd, CheckTracker& tracker)
     {
-        std::cout << "\n=== Suite 8: Derived output must preserve the integration state ===\n";
+        std::cout << "\n=== Suite 8: Current derived output and unchanged integration state ===\n";
         auto state = [](MultiDomainHarness& h) {
             std::vector<double> values;
             for (auto* variable :
@@ -2410,78 +2413,188 @@ namespace
                 }
             return values;
         };
+        auto field_error = [](const field2& a, const field2& b) {
+            double error = 0.0;
+            for (int i = 0; i < a.get_size_n(); ++i)
+            {
+                const double difference = std::abs(a.value[i] - b.value[i]);
+                if (!std::isfinite(difference))
+                    return std::numeric_limits<double>::infinity();
+                error = std::max(error, difference);
+            }
+            return error;
+        };
+        // One global constant is the only gauge freedom of the connected,
+        // all-Neumann potential problem (all fixture cells have equal volume).
+        auto phi_error = [](MultiDomainHarness& a, MultiDomainHarness& b) {
+            double      mean_difference = 0.0;
+            std::size_t count           = 0;
+            for (std::size_t k = 0; k < a.domains.size(); ++k)
+            {
+                const auto& fa = *a.phi_fields.at(a.domains[k]);
+                const auto& fb = *b.phi_fields.at(b.domains[k]);
+                for (int i = 0; i < fa.get_size_n(); ++i)
+                    mean_difference += fa.value[i] - fb.value[i];
+                count += fa.get_size_n();
+            }
+            mean_difference /= static_cast<double>(count);
+            double error = 0.0;
+            for (std::size_t k = 0; k < a.domains.size(); ++k)
+            {
+                const auto& fa = *a.phi_fields.at(a.domains[k]);
+                const auto& fb = *b.phi_fields.at(b.domains[k]);
+                for (int i = 0; i < fa.get_size_n(); ++i)
+                {
+                    const double difference = std::abs(fa.value[i] - fb.value[i] - mean_difference);
+                    if (!std::isfinite(difference))
+                        return std::numeric_limits<double>::infinity();
+                    error = std::max(error, difference);
+                }
+            }
+            return error;
+        };
+        auto run_case = [&](TimeScheme2D scheme, double alpha, double bz, bool enable_sfd) {
+            configure_physics(cp, enable_mhd, 10.0, 0.0, bz == 0.0 ? 1.0 : 0.0, bz);
+            PhysicsConfig::Get().set_viscosity_relax_alpha(alpha);
+            TimeAdvancingConfig::Get().set_dt(1.0e-4);
+            TimeAdvancingConfig::Get().set_corr_iter(1);
+            auto quiet     = build_cross5_physical_bc(12, enable_mhd, 1.0, true);
+            auto observed  = build_cross5_physical_bc(12, enable_mhd, 1.0, true);
+            auto reference = build_cross5_physical_bc(12, enable_mhd, 1.0, true);
+            for (auto* h : {quiet.h.get(), observed.h.get(), reference.h.get()})
+            {
+                h->clear_all(0.0);
+                h->ns_solver->set_time_scheme(scheme);
+                h->ns_solver->set_incremental_pressure(scheme != TimeScheme2D::FE);
+                h->ns_solver->setTimeStep(1.0e-4);
+                h->ns_solver->phys_boundary_update();
+                h->ns_solver->nondiag_shared_boundary_update();
+                h->ns_solver->diag_shared_boundary_update();
+            }
+            if (enable_sfd)
+                for (auto* h : {quiet.h.get(), observed.h.get()})
+                    h->ns_solver->init_sfd(SFDConfig {true, 5.0, 0.1});
+
+            // This oracle owns separate fields/Poisson workspaces, never calls
+            // the output helper, and evaluates the constitutive law at alpha=1.
+            std::unique_ptr<MHDModule2D> reference_mhd;
+            if (bz != 0.0)
+            {
+                reference_mhd = std::make_unique<MHDModule2D>(&reference.h->u_var, &reference.h->v_var);
+                reference_mhd->init(&reference.h->phi_var);
+            }
+            auto recompute_current = [&] {
+                for (std::size_t k = 0; k < observed.h->domains.size(); ++k)
+                {
+                    auto* src                      = observed.h->domains[k];
+                    auto* dst                      = reference.h->domains[k];
+                    *reference.h->u_fields.at(dst) = *observed.h->u_fields.at(src);
+                    *reference.h->v_fields.at(dst) = *observed.h->v_fields.at(src);
+                }
+                PhysicsConfig::Get().set_viscosity_relax_alpha(1.0);
+                reference.h->run_nonnewton_operator_pass();
+                PhysicsConfig::Get().set_viscosity_relax_alpha(alpha);
+                if (reference_mhd)
+                    reference_mhd->solveElectricPotential();
+            };
+            bool                  normal_unchanged  = true;
+            bool                  finite_output     = true;
+            double                mu_change         = 0.0;
+            double                current_phi_error = 0.0;
+            double                stale_phi_change  = 0.0;
+            std::array<double, 4> constitutive_error {};
+            auto                  check_output = [&] {
+                const auto output = state(*observed.h);
+                finite_output     = finite_output &&
+                                std::all_of(output.begin(), output.end(), [](double x) { return std::isfinite(x); });
+                const std::array<Variable2D*, 4> actual = {
+                    &observed.h->mu_var, &observed.h->tau_xx_var, &observed.h->tau_yy_var, &observed.h->tau_xy_var};
+                const std::array<Variable2D*, 4> expected = {
+                    &reference.h->mu_var, &reference.h->tau_xx_var, &reference.h->tau_yy_var, &reference.h->tau_xy_var};
+                for (std::size_t k = 0; k < observed.h->domains.size(); ++k)
+                {
+                    for (std::size_t q = 0; q < actual.size(); ++q)
+                        constitutive_error[q] =
+                            std::max(constitutive_error[q],
+                                     field_error(*actual[q]->field_map.at(observed.h->domains[k]),
+                                                 *expected[q]->field_map.at(reference.h->domains[k])));
+                    mu_change = std::max(mu_change,
+                                         field_error(*observed.h->mu_fields.at(observed.h->domains[k]),
+                                                     *quiet.h->mu_fields.at(quiet.h->domains[k])));
+                }
+                if (bz != 0.0)
+                {
+                    current_phi_error = std::max(current_phi_error, phi_error(*observed.h, *reference.h));
+                    stale_phi_change = std::max(stale_phi_change, phi_error(*observed.h, *quiet.h));
+                }
+            };
+            for (int step = 0; step < 10; ++step)
+            {
+                quiet.h->ns_solver->solve_nonnewton();
+                observed.h->ns_solver->solve_nonnewton();
+                recompute_current();
+                const auto before = state(*observed.h);
+                with_current_derived_fields(
+                    *observed.h->ns_solver, enable_mhd ? &observed.h->phi_var : nullptr, check_output);
+                normal_unchanged =
+                    normal_unchanged && before == state(*observed.h) && state(*quiet.h) == state(*observed.h);
+            }
+            // Verify current fields inside the failing writer as well as
+            // exact restoration and the subsequent multistep/SFD trajectory.
+            recompute_current();
+            const auto before     = state(*observed.h);
+            bool       propagated = false;
+            try
+            {
+                with_current_derived_fields(*observed.h->ns_solver, enable_mhd ? &observed.h->phi_var : nullptr, [&] {
+                    check_output();
+                    throw std::runtime_error("expected output failure");
+                });
+            }
+            catch (const std::runtime_error& ex)
+            {
+                propagated = std::string(ex.what()) == "expected output failure";
+            }
+            const bool exception_unchanged =
+                propagated && before == state(*observed.h) && state(*quiet.h) == state(*observed.h);
+            bool continued_unchanged = true;
+            for (int step = 0; step < 3; ++step)
+            {
+                quiet.h->ns_solver->solve_nonnewton();
+                observed.h->ns_solver->solve_nonnewton();
+                continued_unchanged = continued_unchanged && state(*quiet.h) == state(*observed.h);
+            }
+            const std::string label = "S8: " + time_scheme_2d_name(scheme) + " alpha=" + std::to_string(alpha) +
+                                      " Bz=" + std::to_string(bz) + (enable_sfd ? " SFD" : "");
+            tracker.record(label + " normal output exact state", normal_unchanged, normal_unchanged ? 0.0 : 1.0, 0.0);
+            tracker.record(label + " exception exact state", exception_unchanged, exception_unchanged ? 0.0 : 1.0, 0.0);
+            tracker.record(
+                label + " continued exact trajectory", continued_unchanged, continued_unchanged ? 0.0 : 1.0, 0.0);
+            tracker.record(label + " finite, refreshed mu", finite_output && mu_change > 1.0e-8, mu_change, 1.0e-8);
+            const std::array<std::string, 4> names = {"mu", "tau_xx", "tau_yy", "tau_xy"};
+            for (std::size_t q = 0; q < names.size(); ++q)
+                tracker.record(label + " current-velocity " + names[q],
+                               constitutive_error[q] <= 1.0e-12,
+                               constitutive_error[q],
+                               1.0e-12);
+            if (bz != 0.0)
+            {
+                tracker.record(label + " current-velocity phi modulo gauge",
+                               current_phi_error <= 1.0e-12,
+                               current_phi_error,
+                               1.0e-12);
+                tracker.record(
+                    label + " refreshed phi modulo gauge", stale_phi_change > 1.0e-6, stale_phi_change, 1.0e-6);
+            }
+        };
         for (TimeScheme2D scheme : {TimeScheme2D::FE, TimeScheme2D::AB3_AB2})
             for (double alpha : {1.0, 0.3})
                 for (double bz : {0.0, 1.0})
-                {
-                    if (bz != 0.0 && !enable_mhd)
-                        continue;
-                    configure_physics(cp, enable_mhd, 10.0, 0.0, bz == 0.0 ? 1.0 : 0.0, bz);
-                    PhysicsConfig::Get().set_viscosity_relax_alpha(alpha);
-                    TimeAdvancingConfig::Get().set_dt(1.0e-4);
-                    TimeAdvancingConfig::Get().set_corr_iter(1);
-                    auto quiet    = build_cross5_physical_bc(12, enable_mhd);
-                    auto observed = build_cross5_physical_bc(12, enable_mhd);
-                    for (auto* h : {quiet.h.get(), observed.h.get()})
-                    {
-                        h->clear_all(0.0);
-                        h->ns_solver->set_time_scheme(scheme);
-                        h->ns_solver->set_incremental_pressure(scheme != TimeScheme2D::FE);
-                        h->ns_solver->setTimeStep(1.0e-4);
-                        h->ns_solver->phys_boundary_update();
-                        h->ns_solver->nondiag_shared_boundary_update();
-                        h->ns_solver->diag_shared_boundary_update();
-                    }
-                    bool   unchanged     = true;
-                    bool   finite_output = true;
-                    double mu_change     = 0.0;
-                    for (int step = 0; step < 10; ++step)
-                    {
-                        quiet.h->ns_solver->solve_nonnewton();
-                        observed.h->ns_solver->solve_nonnewton();
-                        const auto before = state(*observed.h);
-                        with_current_derived_fields(
-                            *observed.h->ns_solver, enable_mhd ? &observed.h->phi_var : nullptr, [&] {
-                                const auto output = state(*observed.h);
-                                finite_output     = finite_output && std::all_of(output.begin(),
-                                                                             output.end(),
-                                                                             [](double x) { return std::isfinite(x); });
-                                for (std::size_t k = 0; k < quiet.h->domains.size(); ++k)
-                                {
-                                    const auto& a = *quiet.h->mu_fields.at(quiet.h->domains[k]);
-                                    const auto& b = *observed.h->mu_fields.at(observed.h->domains[k]);
-                                    for (int i = 0; i < a.get_size_n(); ++i)
-                                        mu_change = std::max(mu_change, std::abs(a.value[i] - b.value[i]));
-                                }
-                            });
-                        unchanged = unchanged && before == state(*observed.h) && state(*quiet.h) == state(*observed.h);
-                    }
-                    // A writer failure must also restore the relaxed state.
-                    const auto before     = state(*observed.h);
-                    bool       propagated = false;
-                    try
-                    {
-                        with_current_derived_fields(*observed.h->ns_solver,
-                                                    enable_mhd ? &observed.h->phi_var : nullptr,
-                                                    [] { throw std::runtime_error("expected output failure"); });
-                    }
-                    catch (const std::runtime_error&)
-                    {
-                        propagated = true;
-                    }
-                    unchanged = unchanged && before == state(*observed.h);
-                    quiet.h->ns_solver->solve_nonnewton();
-                    observed.h->ns_solver->solve_nonnewton();
-                    unchanged               = unchanged && state(*quiet.h) == state(*observed.h);
-                    const std::string label = "S8: " + time_scheme_2d_name(scheme) + " alpha=" + std::to_string(alpha) +
-                                              " Bz=" + std::to_string(bz);
-                    tracker.record(label + " unchanged trajectory/cache",
-                                   unchanged && propagated,
-                                   unchanged && propagated ? 0.0 : 1.0,
-                                   0.0);
-                    tracker.record(
-                        label + " finite, refreshed mu", finite_output && mu_change > 1.0e-8, mu_change, 1.0e-8);
-                }
+                    if (bz == 0.0 || enable_mhd)
+                        run_case(scheme, alpha, bz, false);
+        for (double bz : {0.0, 1.0})
+            if (bz == 0.0 || enable_mhd)
+                run_case(TimeScheme2D::AB3_AB2, 1.0, bz, true);
         PhysicsConfig::Get().set_viscosity_relax_alpha(1.0);
     }
 } // namespace
