@@ -6,9 +6,11 @@
 #include "base/location_boundary.h"
 #include "cross_shaped_channel.h"
 #include "cross_shaped_channel_restart_utils.h"
+#include "cross_shaped_channel_time_step.h"
 #include "io/common.h"
 #include "io/csv_writer_2d.h"
 #include "ns/mhd_module_2d_mac.h"
+#include "ns/nonnewton_output2d.h"
 #include "ns/ns_solver2d.h"
 #include "ns/scalar_solver2d.h"
 #include <algorithm>
@@ -50,12 +52,14 @@ namespace
         double convective_dt                   = 0.0;
         double diffusion_dt_limit              = std::numeric_limits<double>::infinity();
         double magnetic_dt_limit               = std::numeric_limits<double>::infinity();
+        double scalar_diffusion_dt_limit       = std::numeric_limits<double>::infinity();
         double selected_dt                     = 0.0;
         double viscosity_upper_bound_raw       = 0.0;
         double viscosity_upper_bound_effective = 0.0;
         double magnetic_factor_sq              = 0.0;
         bool   diffusion_limited               = false;
         bool   magnetic_limited                = false;
+        bool   scalar_diffusion_limited        = false;
     };
 
     struct TimeStepSchedule
@@ -71,7 +75,8 @@ namespace
     TimeStepSelection select_time_step(double               h,
                                        double               dt_factor,
                                        double               diffusion_dt_factor,
-                                       const PhysicsConfig& physics_cfg)
+                                       const PhysicsConfig& physics_cfg,
+                                       double               scalar_diffusivity)
     {
         TimeStepSelection selection;
 
@@ -94,11 +99,18 @@ namespace
                 MAGNETIC_DT_FACTOR * physics_cfg.Re / (physics_cfg.Ha * physics_cfg.Ha * selection.magnetic_factor_sq);
         }
 
-        selection.selected_dt =
+        // Full-domain cell counts use floor(length/h), so each actual spacing
+        // is >= h. Using h in both directions is a conservative diffusion bound.
+        selection.scalar_diffusion_dt_limit = scalar_diffusion_dt_limit_2d(h, h, scalar_diffusivity);
+        const double flow_dt =
             std::min(selection.convective_dt, std::min(selection.diffusion_dt_limit, selection.magnetic_dt_limit));
-        selection.diffusion_limited = selection.diffusion_dt_limit < selection.convective_dt &&
+        selection.selected_dt              = std::min(flow_dt, selection.scalar_diffusion_dt_limit);
+        selection.scalar_diffusion_limited = selection.scalar_diffusion_dt_limit < flow_dt;
+        selection.diffusion_limited        = !selection.scalar_diffusion_limited &&
+                                      selection.diffusion_dt_limit < selection.convective_dt &&
                                       selection.diffusion_dt_limit <= selection.magnetic_dt_limit;
-        selection.magnetic_limited = selection.magnetic_dt_limit < selection.convective_dt &&
+        selection.magnetic_limited = !selection.scalar_diffusion_limited &&
+                                     selection.magnetic_dt_limit < selection.convective_dt &&
                                      selection.magnetic_dt_limit < selection.diffusion_dt_limit;
 
         return selection;
@@ -387,13 +399,13 @@ int main(int argc, char* argv[])
     }
 
     const TimeStepSelection base_time_step_selection =
-        select_time_step(h, case_param.dt_factor, diffusion_dt_factor, physics_cfg);
+        select_time_step(h, case_param.dt_factor, diffusion_dt_factor, physics_cfg, nr);
 
     const bool        has_requested_startup_dt = case_param.startup_dt_factor > 0.0 && case_param.startup_t_end > 0.0;
     TimeStepSelection startup_time_step_selection;
     if (has_requested_startup_dt)
         startup_time_step_selection =
-            select_time_step(h, case_param.startup_dt_factor, diffusion_dt_factor, physics_cfg);
+            select_time_step(h, case_param.startup_dt_factor, diffusion_dt_factor, physics_cfg, nr);
 
     TimeStepSchedule time_step_schedule;
     time_step_schedule.base_dt = base_time_step_selection.selected_dt;
@@ -420,6 +432,8 @@ int main(int argc, char* argv[])
     std::cout << "  base_convective_dt: " << base_time_step_selection.convective_dt << std::endl;
     std::cout << "  base_diffusion_dt_limit: " << base_time_step_selection.diffusion_dt_limit << std::endl;
     std::cout << "  base_magnetic_dt_limit: " << base_time_step_selection.magnetic_dt_limit << std::endl;
+    std::cout << "  scalar_diffusion_dt_limit: " << base_time_step_selection.scalar_diffusion_dt_limit
+              << ", scalar_diffusion_limited: " << base_time_step_selection.scalar_diffusion_limited << std::endl;
     std::cout << "  viscosity_upper_bound_raw: " << base_time_step_selection.viscosity_upper_bound_raw << std::endl;
     std::cout << "  viscosity_upper_bound_effective: " << base_time_step_selection.viscosity_upper_bound_effective
               << std::endl;
@@ -466,12 +480,17 @@ int main(int argc, char* argv[])
             .record("time_scheme", case_param.time_scheme)
             .record("incremental_pressure", case_param.incremental_pressure)
             .record("pressure_field_kind", pressure_field_kind)
+            .record("derived_field_time_level", std::string("current_velocity"))
+            .record("output_viscosity_kind", std::string("instantaneous_constitutive"))
             .record("diffusion_dt_factor", diffusion_dt_factor)
             .record("dt", time_cfg.dt)
             .record_high_precision("dt_base", base_time_step_selection.selected_dt)
             .record("dt_base_convective", base_time_step_selection.convective_dt)
             .record("dt_base_diffusion_limit", base_time_step_selection.diffusion_dt_limit)
             .record("dt_base_magnetic_limit", base_time_step_selection.magnetic_dt_limit)
+            .record_high_precision("dt_scalar_diffusion_limit", base_time_step_selection.scalar_diffusion_dt_limit)
+            .record("dt_scalar_diffusion_limited", base_time_step_selection.scalar_diffusion_limited ? 1 : 0)
+            .record("dt_startup_scalar_diffusion_limited", startup_time_step_selection.scalar_diffusion_limited ? 1 : 0)
             .record("dt_startup", has_requested_startup_dt ? startup_time_step_selection.selected_dt : 0.0)
             .record("dt_startup_convective", has_requested_startup_dt ? startup_time_step_selection.convective_dt : 0.0)
             .record("dt_startup_diffusion_limit",
@@ -864,9 +883,11 @@ int main(int argc, char* argv[])
             IO::write_csv(v, nowtime_dir + "/v/v_" + std::to_string(step));
             IO::write_csv(vorticity, nowtime_dir + "/vorticity/vorticity_" + std::to_string(step));
             IO::write_csv(p, nowtime_dir + "/p/p_" + std::to_string(step));
-            IO::write_csv(mu, nowtime_dir + "/mu/mu_" + std::to_string(step));
-            if (enable_mhd)
-                IO::write_csv(phi, nowtime_dir + "/phi/phi_" + std::to_string(step));
+            with_current_derived_fields(ns_solver, enable_mhd ? &phi : nullptr, [&] {
+                IO::write_csv(mu, nowtime_dir + "/mu/mu_" + std::to_string(step));
+                if (enable_mhd)
+                    IO::write_csv(phi, nowtime_dir + "/phi/phi_" + std::to_string(step));
+            });
             if (enable_scalar_transport)
                 IO::write_csv(c, nowtime_dir + "/c/c_" + std::to_string(step));
         }
@@ -910,9 +931,11 @@ int main(int argc, char* argv[])
     IO::write_csv(v, nowtime_dir + "/final/v_" + std::to_string(runtime_final_step));
     IO::write_csv(vorticity, nowtime_dir + "/final/vorticity_" + std::to_string(runtime_final_step));
     IO::write_csv(p, nowtime_dir + "/final/p_" + std::to_string(runtime_final_step));
-    IO::write_csv(mu, nowtime_dir + "/final/mu_" + std::to_string(runtime_final_step));
-    if (enable_mhd)
-        IO::write_csv(phi, nowtime_dir + "/final/phi_" + std::to_string(runtime_final_step));
+    with_current_derived_fields(ns_solver, enable_mhd ? &phi : nullptr, [&] {
+        IO::write_csv(mu, nowtime_dir + "/final/mu_" + std::to_string(runtime_final_step));
+        if (enable_mhd)
+            IO::write_csv(phi, nowtime_dir + "/final/phi_" + std::to_string(runtime_final_step));
+    });
     if (enable_scalar_transport)
         IO::write_csv(c, nowtime_dir + "/final/c_" + std::to_string(runtime_final_step));
     return 0;

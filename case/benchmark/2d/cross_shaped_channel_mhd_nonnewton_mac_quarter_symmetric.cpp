@@ -5,8 +5,10 @@
 #include "base/field/field2.h"
 #include "base/location_boundary.h"
 #include "cross_shaped_channel.h"
+#include "cross_shaped_channel_time_step.h"
 #include "io/common.h"
 #include "io/csv_writer_2d.h"
+#include "ns/nonnewton_output2d.h"
 #include "ns/ns_solver2d.h"
 #include "ns/scalar_solver2d.h"
 #include <algorithm>
@@ -483,7 +485,10 @@ int main(int argc, char* argv[])
     if (enable_scalar_transport)
         scalar_solver = std::make_unique<ScalarSolver2D>(&u, &v, &c, nr, scalar_scheme);
 
-    const double dt = select_dt(h, case_param.dt_factor, diffusion_dt_factor, physics_cfg);
+    const double scalar_dt_limit =
+        scalar_diffusion_dt_limit_2d(std::min({A2.hx, A3.hx, A5.hx}), std::min({A2.hy, A3.hy, A5.hy}), nr);
+    const double flow_dt = select_dt(h, case_param.dt_factor, diffusion_dt_factor, physics_cfg);
+    const double dt      = std::min(flow_dt, scalar_dt_limit);
     if (!(dt > 0.0) || !std::isfinite(dt))
         throw std::runtime_error("Quarter case selected an invalid time step.");
     const double dt_tol = std::max(
@@ -501,6 +506,8 @@ int main(int argc, char* argv[])
     std::cout << "  incremental_pressure: " << case_param.incremental_pressure << " (" << pressure_field_kind << ")"
               << std::endl;
     std::cout << "  diffusion_dt_factor: " << diffusion_dt_factor << std::endl;
+    std::cout << "  scalar_diffusion_dt_limit: " << scalar_dt_limit
+              << ", scalar_diffusion_limited: " << (scalar_dt_limit < flow_dt) << std::endl;
     std::cout << "  viscosity_relax_alpha: " << physics_cfg.viscosity_relax_alpha << std::endl;
     std::cout << "  dt_selected: " << dt << ", estimated_total_steps: " << estimated_steps << std::endl;
 
@@ -516,6 +523,10 @@ int main(int argc, char* argv[])
             .record("diffusion_dt_factor", diffusion_dt_factor)
             .record_high_precision("dt_selected", dt)
             .record_high_precision("dt_base", dt)
+            .record_high_precision("dt_scalar_diffusion_limit", scalar_dt_limit)
+            .record("dt_scalar_diffusion_limited", scalar_dt_limit < flow_dt ? 1 : 0)
+            .record("derived_field_time_level", std::string("current_velocity"))
+            .record("output_viscosity_kind", std::string("instantaneous_constitutive"))
             .record("estimated_total_steps", estimated_steps)
             .record("steady_stop_enabled", steady_stop_enabled)
             .record("steady_residual_tol", steady_residual_tol)
@@ -623,24 +634,19 @@ int main(int argc, char* argv[])
     ns_solver.phys_boundary_update();
     ns_solver.nondiag_shared_boundary_update();
     ns_solver.diag_shared_boundary_update();
-    if (ns_solver.get_time_scheme() != TimeScheme2D::FE)
-    {
-        ns_solver.viscosity_update();
-        ns_solver.mu_shared_boundary_field_update();
-        ns_solver.stress_update();
-        ns_solver.tau_xy_shared_boundary_field_update();
-    }
     ns_solver.raw_vorticity_update(vorticity);
     IO::write_csv(u, case_param.root_dir + "/final/u_" + std::to_string(final_step));
     IO::write_csv(v, case_param.root_dir + "/final/v_" + std::to_string(final_step));
     IO::write_csv(p, case_param.root_dir + "/final/p_" + std::to_string(final_step));
     IO::write_csv(vorticity, case_param.root_dir + "/final/vorticity_" + std::to_string(final_step));
-    IO::write_csv(mu, case_param.root_dir + "/final/mu_" + std::to_string(final_step));
-    IO::write_csv(tau_xx, case_param.root_dir + "/final/tau_xx_" + std::to_string(final_step));
-    IO::write_csv(tau_yy, case_param.root_dir + "/final/tau_yy_" + std::to_string(final_step));
-    IO::write_csv(tau_xy, case_param.root_dir + "/final/tau_xy_" + std::to_string(final_step));
-    if (enable_mhd)
-        IO::write_csv(phi, case_param.root_dir + "/final/phi_" + std::to_string(final_step));
+    with_current_derived_fields(ns_solver, enable_mhd ? &phi : nullptr, [&] {
+        IO::write_csv(mu, case_param.root_dir + "/final/mu_" + std::to_string(final_step));
+        IO::write_csv(tau_xx, case_param.root_dir + "/final/tau_xx_" + std::to_string(final_step));
+        IO::write_csv(tau_yy, case_param.root_dir + "/final/tau_yy_" + std::to_string(final_step));
+        IO::write_csv(tau_xy, case_param.root_dir + "/final/tau_xy_" + std::to_string(final_step));
+        if (enable_mhd)
+            IO::write_csv(phi, case_param.root_dir + "/final/phi_" + std::to_string(final_step));
+    });
     if (enable_scalar_transport)
         IO::write_csv(c, case_param.root_dir + "/final/c_" + std::to_string(final_step));
 

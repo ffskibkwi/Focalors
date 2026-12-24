@@ -229,7 +229,6 @@ void ConcatNSSolver2D::nondiag_shared_boundary_update()
                     case LocationType::XNegative:
                         copy_x_to_buffer(u_buffer, adj_u, adj_nx - 1);
                         copy_x_to_buffer(v_buffer, adj_v, adj_nx - 1);
-                        xneg_ypos_corner_map[domain] = v_buffer_map[adj_domain][LocationType::YPositive][adj_nx - 1];
                         break;
                     case LocationType::XPositive:
                         copy_x_to_buffer(u_buffer, adj_u, 0);
@@ -238,7 +237,6 @@ void ConcatNSSolver2D::nondiag_shared_boundary_update()
                     case LocationType::YNegative:
                         copy_y_to_buffer(u_buffer, adj_u, adj_ny - 1);
                         copy_y_to_buffer(v_buffer, adj_v, adj_ny - 1);
-                        xpos_yneg_corner_map[domain] = u_buffer_map[adj_domain][LocationType::XPositive][adj_ny - 1];
                         break;
                     case LocationType::YPositive:
                         copy_y_to_buffer(u_buffer, adj_u, 0);
@@ -248,6 +246,25 @@ void ConcatNSSolver2D::nondiag_shared_boundary_update()
                         throw std::runtime_error("ConcatNSSolver2D: invalid location type");
                 }
             }
+        }
+    }
+
+    // These staggered corners read a neighbor's orthogonal buffer, not its
+    // field. Refresh every face first so no corner sees the previous time step
+    // when its neighbor appears later in domains.
+    for (auto* domain : domains)
+    {
+        for (const auto& [loc, type] : u_var->boundary_type_map[domain])
+        {
+            if (type != PDEBoundaryType::Adjacented)
+                continue;
+            auto* adj_domain = adjacency[domain][loc];
+            if (loc == LocationType::XNegative)
+                xneg_ypos_corner_map[domain] =
+                    v_buffer_map[adj_domain][LocationType::YPositive][adj_domain->get_nx() - 1];
+            else if (loc == LocationType::YNegative)
+                xpos_yneg_corner_map[domain] =
+                    u_buffer_map[adj_domain][LocationType::XPositive][adj_domain->get_ny() - 1];
         }
     }
 }

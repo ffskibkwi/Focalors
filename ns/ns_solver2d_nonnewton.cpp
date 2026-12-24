@@ -690,7 +690,13 @@ void ConcatNSSolver2D::solve_nonnewton()
     apply_sfd_if_enabled();
 }
 
-void ConcatNSSolver2D::viscosity_update()
+void ConcatNSSolver2D::refresh_electric_potential_for_output()
+{
+    if (mhd_module && !mhd_module->isBzZero())
+        mhd_module->solveElectricPotential();
+}
+
+void ConcatNSSolver2D::viscosity_update(bool apply_relaxation)
 {
     PhysicsConfig& physics_cfg = PhysicsConfig::Get();
 
@@ -708,7 +714,7 @@ void ConcatNSSolver2D::viscosity_update()
             throw std::runtime_error("ConcatNSSolver2D::viscosity_update: domain grid must be at least 2x2");
 
         const bool   enable_spatial_smoothing = VISCOSITY_ENABLE_SPATIAL_SMOOTHING;
-        const double relax_alpha              = physics_cfg.viscosity_relax_alpha;
+        const double relax_alpha              = apply_relaxation ? physics_cfg.viscosity_relax_alpha : 1.0;
 
         const int           mu_ny  = ny + 1;
         auto                mu_idx = [mu_ny](int i_idx, int j_idx) { return i_idx * mu_ny + j_idx; };

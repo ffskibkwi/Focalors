@@ -4,6 +4,7 @@
 #include "base/domain/variable2d.h"
 #include "base/field/field2.h"
 #include "base/location_boundary.h"
+#include "ns/nonnewton_output2d.h"
 #include "ns/ns_solver2d.h"
 #include "pe/concat/concat_solver2d.h"
 
@@ -2321,6 +2322,168 @@ namespace
         if (enable_mhd)
             run_seam_equiv(1.0, 2, "ab3_ab2+inc Bz=1 corr=2", 1.0e-7);
     }
+    void run_suite_7_domain_order(const CarreauParams& cp, bool enable_mhd, CheckTracker& tracker)
+    {
+        std::cout << "\n=== Suite 7: Cross-slot domain-order invariance ===\n";
+        configure_physics(cp, enable_mhd, 10.0, 0.0, 1.0, 0.0);
+        TimeAdvancingConfig::Get().set_dt(1.0e-4);
+        TimeAdvancingConfig::Get().set_corr_iter(1);
+
+        for (TimeScheme2D scheme : {TimeScheme2D::FE, TimeScheme2D::AB3_AB2})
+        {
+            auto  reference = build_cross5_physical_bc(16, enable_mhd);
+            auto  reordered = build_cross5_physical_bc(16, enable_mhd);
+            auto& a         = *reference.h;
+            auto& b         = *reordered.h;
+            std::reverse(b.geometry.domains.begin(), b.geometry.domains.end());
+            // Keep the same Poisson tree: only the NS domain traversal changes.
+            b.ns_solver.reset(new ConcatNSSolver2D(&b.u_var, &b.v_var, &b.p_var, b.p_solver.get()));
+            b.ns_solver->init_nonnewton(
+                &b.mu_var, &b.tau_xx_var, &b.tau_yy_var, &b.tau_xy_var, enable_mhd ? &b.phi_var : nullptr);
+            for (auto* h : {&a, &b})
+            {
+                h->clear_all(0.0);
+                h->ns_solver->set_time_scheme(scheme);
+                h->ns_solver->set_incremental_pressure(scheme != TimeScheme2D::FE);
+                h->ns_solver->setTimeStep(1.0e-4);
+                h->ns_solver->phys_boundary_update();
+                h->ns_solver->nondiag_shared_boundary_update();
+                h->ns_solver->diag_shared_boundary_update();
+            }
+            double max_fields  = 0.0;
+            double max_corners = 0.0;
+            for (int step = 0; step < 10; ++step)
+            {
+                a.ns_solver->solve_nonnewton();
+                b.ns_solver->solve_nonnewton();
+                for (std::size_t k = 0; k < a.domains.size(); ++k)
+                {
+                    auto*                            da = a.domains[k];
+                    auto*                            db = b.domains[k];
+                    const std::array<Variable2D*, 7> av = {
+                        &a.u_var, &a.v_var, &a.p_var, &a.mu_var, &a.tau_xx_var, &a.tau_yy_var, &a.tau_xy_var};
+                    const std::array<Variable2D*, 7> bv = {
+                        &b.u_var, &b.v_var, &b.p_var, &b.mu_var, &b.tau_xx_var, &b.tau_yy_var, &b.tau_xy_var};
+                    for (std::size_t q = 0; q < av.size(); ++q)
+                    {
+                        const field2& fa = *av[q]->field_map.at(da);
+                        const field2& fb = *bv[q]->field_map.at(db);
+                        for (int i = 0; i < fa.get_size_n(); ++i)
+                            max_fields = std::max(max_fields, std::abs(fa.value[i] - fb.value[i]));
+                    }
+                    max_corners =
+                        std::max(max_corners,
+                                 std::abs(a.u_var.xpos_yneg_corner_map.at(da) - b.u_var.xpos_yneg_corner_map.at(db)));
+                    max_corners =
+                        std::max(max_corners,
+                                 std::abs(a.v_var.xneg_ypos_corner_map.at(da) - b.v_var.xneg_ypos_corner_map.at(db)));
+                }
+            }
+            const std::string label = "S7: " + time_scheme_2d_name(scheme);
+            tracker.record(label + " reversed order physical fields", max_fields <= 1.0e-12, max_fields, 1.0e-12);
+            tracker.record(label + " reversed order shared corners", max_corners <= 1.0e-12, max_corners, 1.0e-12);
+        }
+    }
+    void run_suite_8_output_state(const CarreauParams& cp, bool enable_mhd, CheckTracker& tracker)
+    {
+        std::cout << "\n=== Suite 8: Derived output must preserve the integration state ===\n";
+        auto state = [](MultiDomainHarness& h) {
+            std::vector<double> values;
+            for (auto* variable :
+                 {&h.u_var, &h.v_var, &h.p_var, &h.mu_var, &h.tau_xx_var, &h.tau_yy_var, &h.tau_xy_var, &h.phi_var})
+                for (auto* domain : h.domains)
+                {
+                    const auto& field = *variable->field_map.at(domain);
+                    values.insert(values.end(), field.value, field.value + field.get_size_n());
+                }
+            for (auto* domain : h.domains)
+                for (auto loc : {LocationType::XNegative,
+                                 LocationType::XPositive,
+                                 LocationType::YNegative,
+                                 LocationType::YPositive})
+                {
+                    const int   n      = (loc == LocationType::XNegative || loc == LocationType::XPositive) ?
+                                             domain->get_ny() :
+                                             domain->get_nx();
+                    const auto* buffer = h.phi_var.buffer_map.at(domain).at(loc);
+                    values.insert(values.end(), buffer, buffer + n);
+                }
+            return values;
+        };
+        for (TimeScheme2D scheme : {TimeScheme2D::FE, TimeScheme2D::AB3_AB2})
+            for (double alpha : {1.0, 0.3})
+                for (double bz : {0.0, 1.0})
+                {
+                    if (bz != 0.0 && !enable_mhd)
+                        continue;
+                    configure_physics(cp, enable_mhd, 10.0, 0.0, bz == 0.0 ? 1.0 : 0.0, bz);
+                    PhysicsConfig::Get().set_viscosity_relax_alpha(alpha);
+                    TimeAdvancingConfig::Get().set_dt(1.0e-4);
+                    TimeAdvancingConfig::Get().set_corr_iter(1);
+                    auto quiet    = build_cross5_physical_bc(12, enable_mhd);
+                    auto observed = build_cross5_physical_bc(12, enable_mhd);
+                    for (auto* h : {quiet.h.get(), observed.h.get()})
+                    {
+                        h->clear_all(0.0);
+                        h->ns_solver->set_time_scheme(scheme);
+                        h->ns_solver->set_incremental_pressure(scheme != TimeScheme2D::FE);
+                        h->ns_solver->setTimeStep(1.0e-4);
+                        h->ns_solver->phys_boundary_update();
+                        h->ns_solver->nondiag_shared_boundary_update();
+                        h->ns_solver->diag_shared_boundary_update();
+                    }
+                    bool   unchanged     = true;
+                    bool   finite_output = true;
+                    double mu_change     = 0.0;
+                    for (int step = 0; step < 10; ++step)
+                    {
+                        quiet.h->ns_solver->solve_nonnewton();
+                        observed.h->ns_solver->solve_nonnewton();
+                        const auto before = state(*observed.h);
+                        with_current_derived_fields(
+                            *observed.h->ns_solver, enable_mhd ? &observed.h->phi_var : nullptr, [&] {
+                                const auto output = state(*observed.h);
+                                finite_output     = finite_output && std::all_of(output.begin(),
+                                                                             output.end(),
+                                                                             [](double x) { return std::isfinite(x); });
+                                for (std::size_t k = 0; k < quiet.h->domains.size(); ++k)
+                                {
+                                    const auto& a = *quiet.h->mu_fields.at(quiet.h->domains[k]);
+                                    const auto& b = *observed.h->mu_fields.at(observed.h->domains[k]);
+                                    for (int i = 0; i < a.get_size_n(); ++i)
+                                        mu_change = std::max(mu_change, std::abs(a.value[i] - b.value[i]));
+                                }
+                            });
+                        unchanged = unchanged && before == state(*observed.h) && state(*quiet.h) == state(*observed.h);
+                    }
+                    // A writer failure must also restore the relaxed state.
+                    const auto before     = state(*observed.h);
+                    bool       propagated = false;
+                    try
+                    {
+                        with_current_derived_fields(*observed.h->ns_solver,
+                                                    enable_mhd ? &observed.h->phi_var : nullptr,
+                                                    [] { throw std::runtime_error("expected output failure"); });
+                    }
+                    catch (const std::runtime_error&)
+                    {
+                        propagated = true;
+                    }
+                    unchanged = unchanged && before == state(*observed.h);
+                    quiet.h->ns_solver->solve_nonnewton();
+                    observed.h->ns_solver->solve_nonnewton();
+                    unchanged               = unchanged && state(*quiet.h) == state(*observed.h);
+                    const std::string label = "S8: " + time_scheme_2d_name(scheme) + " alpha=" + std::to_string(alpha) +
+                                              " Bz=" + std::to_string(bz);
+                    tracker.record(label + " unchanged trajectory/cache",
+                                   unchanged && propagated,
+                                   unchanged && propagated ? 0.0 : 1.0,
+                                   0.0);
+                    tracker.record(
+                        label + " finite, refreshed mu", finite_output && mu_change > 1.0e-8, mu_change, 1.0e-8);
+                }
+        PhysicsConfig::Get().set_viscosity_relax_alpha(1.0);
+    }
 } // namespace
 
 int main(int argc, char* argv[])
@@ -2343,6 +2506,8 @@ int main(int argc, char* argv[])
         run_suite_4_quarter_cross(cp, enable_mhd, tracker);
         run_suite_5_mhd_and_corr_iter(cp, enable_mhd, tracker);
         run_suite_6_time_integration_and_ipc(cp, enable_mhd, tracker);
+        run_suite_7_domain_order(cp, enable_mhd, tracker);
+        run_suite_8_output_state(cp, enable_mhd, tracker);
 
         std::cout << "\n============================================================\n";
         std::cout << "Summary: " << (tracker.total - tracker.failed) << "/" << tracker.total << " checks PASSED";

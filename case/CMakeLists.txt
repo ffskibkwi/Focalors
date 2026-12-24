@@ -45,3 +45,19 @@ endfunction()
 
 # Invoke the function to process current directory and all subdirectories
 add_cases_recursive()
+
+# Exercise the real case selectors, including the startup -> base step transition.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+  add_dependencies(focalors_tests
+    benchmark_2d_cross_shaped_channel_mhd_nonnewton_mac
+    benchmark_2d_cross_shaped_channel_mhd_nonnewton_mac_stability
+    benchmark_2d_cross_shaped_channel_mhd_nonnewton_mac_stability_gci
+    benchmark_2d_cross_shaped_channel_mhd_nonnewton_mac_quarter_symmetric)
+  add_test(NAME tests_cross_slot_scalar_time_step
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cross_slot_scalar_time_step.py
+      --binary-dir ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}
+      --output-root ${CMAKE_BINARY_DIR}/test-results)
+  set_tests_properties(tests_cross_slot_scalar_time_step PROPERTIES
+    ENVIRONMENT "OMP_NUM_THREADS=1;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1;UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1")
+endif()

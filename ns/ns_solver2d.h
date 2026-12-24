@@ -75,7 +75,9 @@ public:
                         Variable2D* in_tau_xy_var,
                         Variable2D* in_phi_var = nullptr);
     void solve_nonnewton();
-    void viscosity_update();
+    // Output reconstruction may bypass numerical under-relaxation without changing its configured value.
+    void viscosity_update(bool apply_relaxation = true);
+    void refresh_electric_potential_for_output();
     void mu_shared_boundary_field_update();
     void tau_xy_shared_boundary_field_update();
     void stress_update();
