@@ -1475,10 +1475,20 @@ namespace
             tracker.record("S4a: quarter vs full quadrant tau_yy", max_dtyy <= 1.0e-14, max_dtyy, 1.0e-14);
         }
 
-        // 4b. 10-step full solve_nonnewton() with Carreau (+ MHD when enabled): Full vs Quarter
+        // 4b/4c. 10-step full solve_nonnewton() with Carreau (+ MHD when enabled): Full vs Quarter
+        // Covers both default FE + non-incremental (S4b) and production AB3_AB2 + incremental pressure (S4c).
         configure_physics(cp, enable_mhd, enable_mhd ? 10.0 : 0.0, 0.0, enable_mhd ? 1.0 : 0.0, 0.0);
         TimeAdvancingConfig::Get().set_dt(2.0e-4);
         TimeAdvancingConfig::Get().set_corr_iter(1);
+        struct QuarterSchemeCase
+        {
+            TimeScheme2D scheme;
+            bool         incremental;
+            const char*  prefix;
+        };
+        for (const QuarterSchemeCase& sc :
+             {QuarterSchemeCase {TimeScheme2D::FE, false, "S4b"},
+              QuarterSchemeCase {TimeScheme2D::AB3_AB2, true, "S4c (AB3_AB2+inc)"}})
         {
             auto full = build_cross5_physical_bc(N2, enable_mhd, 1.0);
             auto qtr  = build_quarter3_physical_bc(M, enable_mhd, 1.0);
@@ -1486,12 +1496,15 @@ namespace
             const double mu_init = cp.mu_0 / (cp.mu_ref * cp.Re);
             full.h->clear_all(mu_init);
             qtr.h->clear_all(mu_init);
-            full.h->ns_solver->phys_boundary_update();
-            full.h->ns_solver->nondiag_shared_boundary_update();
-            full.h->ns_solver->diag_shared_boundary_update();
-            qtr.h->ns_solver->phys_boundary_update();
-            qtr.h->ns_solver->nondiag_shared_boundary_update();
-            qtr.h->ns_solver->diag_shared_boundary_update();
+            for (auto* h : {full.h.get(), qtr.h.get()})
+            {
+                h->ns_solver->set_time_scheme(sc.scheme);
+                h->ns_solver->set_incremental_pressure(sc.incremental);
+                h->ns_solver->setTimeStep(2.0e-4);
+                h->ns_solver->phys_boundary_update();
+                h->ns_solver->nondiag_shared_boundary_update();
+                h->ns_solver->diag_shared_boundary_update();
+            }
 
             for (int step = 0; step < 10; ++step)
             {
@@ -1509,7 +1522,7 @@ namespace
             for (int i = 0; i <= N2; ++i)
                 max_txy_sym_axis = std::max(max_txy_sym_axis, std::abs((*qtr.h->tau_xy_fields[qtr.A3])(i, 0)));
 
-            double      max_du = 0.0, max_dv = 0.0, max_dmu = 0.0;
+            double      max_du = 0.0, max_dv = 0.0, max_dp = 0.0, max_dmu = 0.0;
             std::string max_du_loc;
             auto        cmp_field = [&](const field2& fq, const field2& ff, int ox, int oy, double& out, const char* tag) {
                 for (int i = 0; i < fq.get_nx(); ++i)
@@ -1528,11 +1541,15 @@ namespace
             cmp_field(*qtr.h->u_fields[qtr.A2], *full.h->u_fields[full.A2], M, M, max_du, "A2");
             cmp_field(*qtr.h->u_fields[qtr.A3], *full.h->u_fields[full.A3], 0, M, max_du, "A3");
             cmp_field(*qtr.h->u_fields[qtr.A5], *full.h->u_fields[full.A5], M, 0, max_du, "A5");
-            std::cout << "  [INFO] S4b max|du| at " << max_du_loc << "\n";
+            std::cout << "  [INFO] " << sc.prefix << " max|du| at " << max_du_loc << "\n";
 
             cmp_field(*qtr.h->v_fields[qtr.A2], *full.h->v_fields[full.A2], M, M, max_dv, nullptr);
             cmp_field(*qtr.h->v_fields[qtr.A3], *full.h->v_fields[full.A3], 0, M, max_dv, nullptr);
             cmp_field(*qtr.h->v_fields[qtr.A5], *full.h->v_fields[full.A5], M, 0, max_dv, nullptr);
+
+            cmp_field(*qtr.h->p_fields[qtr.A2], *full.h->p_fields[full.A2], M, M, max_dp, nullptr);
+            cmp_field(*qtr.h->p_fields[qtr.A3], *full.h->p_fields[full.A3], 0, M, max_dp, nullptr);
+            cmp_field(*qtr.h->p_fields[qtr.A5], *full.h->p_fields[full.A5], M, 0, max_dp, nullptr);
 
             auto cmp_mu = [&](const field2& fq, const field2& ff, int ox, int oy, bool skip_tr) {
                 const int nx = fq.get_nx() - 1;
@@ -1551,10 +1568,12 @@ namespace
             cmp_mu(*qtr.h->mu_fields[qtr.A3], *full.h->mu_fields[full.A3], 0, M, true);
             cmp_mu(*qtr.h->mu_fields[qtr.A5], *full.h->mu_fields[full.A5], M, 0, true);
 
-            tracker.record("S4b: 10-step quarter symmetry-axis tau_xy == 0", max_txy_sym_axis <= 1.0e-15, max_txy_sym_axis, 1.0e-15);
-            tracker.record("S4b: 10-step quarter vs full max|du|", max_du <= 1.0e-9, max_du, 1.0e-9);
-            tracker.record("S4b: 10-step quarter vs full max|dv|", max_dv <= 1.0e-9, max_dv, 1.0e-9);
-            tracker.record("S4b: 10-step quarter vs full max|dmu|", max_dmu <= 1.0e-9, max_dmu, 1.0e-9);
+            const std::string pfx(sc.prefix);
+            tracker.record(pfx + ": 10-step quarter symmetry-axis tau_xy == 0", max_txy_sym_axis <= 1.0e-15, max_txy_sym_axis, 1.0e-15);
+            tracker.record(pfx + ": 10-step quarter vs full max|du|", max_du <= 1.0e-9, max_du, 1.0e-9);
+            tracker.record(pfx + ": 10-step quarter vs full max|dv|", max_dv <= 1.0e-9, max_dv, 1.0e-9);
+            tracker.record(pfx + ": 10-step quarter vs full max|dp|", max_dp <= 1.0e-9, max_dp, 1.0e-9);
+            tracker.record(pfx + ": 10-step quarter vs full max|dmu|", max_dmu <= 1.0e-9, max_dmu, 1.0e-9);
         }
     }
 
